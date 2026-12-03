@@ -26,6 +26,8 @@ from training.tracker import ExperimentTracker, get_next_exp_name, new_history, 
 def parse_args():
     p = argparse.ArgumentParser(description="Train concrete-damage segmentation models")
     p.add_argument("--data_dir", required=True, help="Dataset root with train/ and valid/")
+    p.add_argument("--aug", default="s2ds", choices=["s2ds", "generic"],
+                   help="s2ds: the augmentation Benz & Rodehorst report | generic: this repo's usual profile")
     p.add_argument("--dataset", default="concrete", choices=["concrete", "s2ds"],
                    help="concrete = the Roboflow/Mendeley export | s2ds = Structural Defects Dataset")
     p.add_argument("--variant", default="7class",
@@ -111,10 +113,11 @@ def main(args):
         from datasets.s2ds import build_s2ds_loader
         if cp is not None:
             print("Copy-paste is not wired for S2DS; ignoring --cp_prob.")
+        print(f"Augmentation profile: {args.aug}")
         train_loader = build_s2ds_loader(args.data_dir, "train", args.img_size, args.batch_size,
-                                         args.num_workers, True, pin)
+                                         args.num_workers, True, pin, aug=args.aug)
         val_loader = build_s2ds_loader(args.data_dir, "valid", args.img_size, args.batch_size,
-                                       args.num_workers, False, pin)
+                                       args.num_workers, False, pin, aug=args.aug)
     else:
         train_loader = build_loader(args.data_dir, "train", args.img_size, args.batch_size, args.num_workers, True, pin,
                                     copy_paste=cp, remap=remap)

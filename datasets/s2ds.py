@@ -29,7 +29,7 @@ import cv2
 import numpy as np
 from torch.utils.data import Dataset, DataLoader
 
-from .transforms import get_transforms
+from .transforms import get_s2ds_transforms, get_transforms
 
 IMG_EXTS = (".png", ".jpg", ".jpeg")
 LABEL_SUFFIX = "_lab"
@@ -177,7 +177,10 @@ def compute_s2ds_frequencies(root, split="train", strict=True):
 
 
 def build_s2ds_loader(root, split, img_size=512, batch_size=8, num_workers=2,
-                      is_train=None, pin_memory=False, shuffle=None, strict=True):
+                      is_train=None, pin_memory=False, shuffle=None, strict=True,
+                      aug="s2ds"):
+    """aug: 's2ds' reproduces the published augmentation (default, so the baseline
+    is comparable to their numbers); 'generic' uses this repo's usual profile."""
     if is_train is None:
         is_train = split == "train"
     if shuffle is None:
@@ -185,6 +188,7 @@ def build_s2ds_loader(root, split, img_size=512, batch_size=8, num_workers=2,
     dirs = resolve_split_dirs(root, split)
     if dirs is None:
         raise FileNotFoundError(f"No '{split}' folder under '{root}'.")
-    dataset = S2DSDataset(*dirs, transform=get_transforms(img_size, is_train), strict=strict)
+    make = get_s2ds_transforms if aug == "s2ds" else get_transforms
+    dataset = S2DSDataset(*dirs, transform=make(img_size, is_train), strict=strict)
     return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle,
                       num_workers=num_workers, pin_memory=pin_memory)
