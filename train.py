@@ -26,6 +26,8 @@ from training.tracker import ExperimentTracker, get_next_exp_name, new_history, 
 def parse_args():
     p = argparse.ArgumentParser(description="Train concrete-damage segmentation models")
     p.add_argument("--data_dir", required=True, help="Dataset root with train/ and valid/")
+    p.add_argument("--dataset", default="concrete", choices=["concrete", "s2ds"],
+                   help="concrete = the Roboflow/Mendeley export | s2ds = Structural Defects Dataset")
     p.add_argument("--variant", default="7class",
                    choices=["6class", "7class", "merged6", "orig8", "crackmerged"])
     p.add_argument("--model_name", default="unet_mobilenet", choices=AVAILABLE_MODELS)
@@ -79,7 +81,12 @@ def main(args):
         torch.cuda.manual_seed_all(args.seed)
         print(f"Random seed fixed at {args.seed}")
 
-    class_names = get_class_names(args.variant)
+    is_s2ds = args.dataset == "s2ds"
+    if is_s2ds:
+        from datasets.s2ds import S2DS_CLASSES
+        class_names = list(S2DS_CLASSES)
+    else:
+        class_names = get_class_names(args.variant)
     num_classes = len(class_names)
 
     if not args.exp_name:
@@ -97,13 +104,22 @@ def main(args):
     if args.cp_prob > 0:
         cp = dict(classes=[int(c) for c in args.cp_classes.split(",")], prob=args.cp_prob,
                   max_pastes=args.cp_max, min_area=args.cp_min_area)
-    remap = get_mask_remap(args.variant)
+    remap = None if is_s2ds else get_mask_remap(args.variant)
     if remap is not None:
         print(f"Mask remap active for variant '{args.variant}' (merged class IDs).")
-    train_loader = build_loader(args.data_dir, "train", args.img_size, args.batch_size, args.num_workers, True, pin,
-                                copy_paste=cp, remap=remap)
-    val_loader = build_loader(args.data_dir, "valid", args.img_size, args.batch_size, args.num_workers, False, pin,
-                              remap=remap)
+    if is_s2ds:
+        from datasets.s2ds import build_s2ds_loader
+        if cp is not None:
+            print("Copy-paste is not wired for S2DS; ignoring --cp_prob.")
+        train_loader = build_s2ds_loader(args.data_dir, "train", args.img_size, args.batch_size,
+                                         args.num_workers, True, pin)
+        val_loader = build_s2ds_loader(args.data_dir, "valid", args.img_size, args.batch_size,
+                                       args.num_workers, False, pin)
+    else:
+        train_loader = build_loader(args.data_dir, "train", args.img_size, args.batch_size, args.num_workers, True, pin,
+                                    copy_paste=cp, remap=remap)
+        val_loader = build_loader(args.data_dir, "valid", args.img_size, args.batch_size, args.num_workers, False, pin,
+                                  remap=remap)
 
     #model = build_model(args.model_name, 3, num_classes, args.pretrained).to(device)
     chain = get_ordinal_chain(class_names)
@@ -120,7 +136,22 @@ def main(args):
     
     print_model_summary(model, args.model_name, args.batch_size, args.img_size, device)
 
-    weights = resolve_class_weights(args.class_weights, class_names, args.data_dir, remap=remap)
+    if is_s2ds:
+        from datasets.s2ds import compute_s2ds_frequencies
+        from training.class_weights import auto_weights
+        if args.class_weights == "auto":
+            counts = compute_s2ds_frequencies(args.data_dir, "train")
+            weights = auto_weights(counts)
+            print("Pixel counts per class:", dict(zip(class_names, counts.tolist())))
+            print("Auto class weights:   ", dict(zip(class_names, [round(w, 3) for w in weights])))
+        elif args.class_weights:
+            weights = [float(v) for v in args.class_weights.split(",")]
+            if len(weights) != num_classes:
+                raise ValueError(f"Got {len(weights)} weights for {num_classes} classes: {class_names}")
+        else:
+            weights = [1.0] * num_classes   # S2DS has no hand-tuned defaults
+    else:
+        weights = resolve_class_weights(args.class_weights, class_names, args.data_dir, remap=remap)
     w = torch.tensor(weights, dtype=torch.float32, device=device)
     base_loss = build_loss(args.loss, num_classes, w, args.weight_ce, args.weight_dice,
                            focal_gamma=args.focal_gamma,
