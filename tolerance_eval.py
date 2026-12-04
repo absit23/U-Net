@@ -20,6 +20,7 @@ from tqdm import tqdm
 
 from configs import get_class_names
 from datasets import build_loader, resolve_split_dirs
+from datasets.s2ds import resolve_split_dirs as resolve_s2ds_split_dirs
 from models import build_model
 from training.checkpoint import load_checkpoint
 
@@ -53,14 +54,26 @@ def tolerant_iou(s):
 def main(args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ckpt = load_checkpoint(args.checkpoint_path, device)
-    class_names = ckpt.get("class_names") or get_class_names(args.variant)
+    is_s2ds = args.dataset == "s2ds"
+    if is_s2ds:
+        from datasets.s2ds import S2DS_CLASSES
+        class_names = ckpt.get("class_names") or S2DS_CLASSES
+    else:
+        class_names = ckpt.get("class_names") or get_class_names(args.variant)
     model_name = ckpt.get("model_name", args.model_name)
     img_size = args.img_size or ckpt.get("img_size", 512)
     nc = len(class_names)
 
-    if not resolve_split_dirs(args.data_dir, args.split):
+    resolver = resolve_s2ds_split_dirs if is_s2ds else resolve_split_dirs
+    if not resolver(args.data_dir, args.split):
         raise FileNotFoundError(f"Split '{args.split}' not found under '{args.data_dir}'")
-    loader = build_loader(args.data_dir, args.split, img_size, args.batch_size, args.num_workers, False)
+    if is_s2ds:
+        from datasets.s2ds import build_s2ds_loader
+        loader = build_s2ds_loader(args.data_dir, args.split, img_size, args.batch_size,
+                                   args.num_workers, is_train=False, shuffle=False)
+    else:
+        loader = build_loader(args.data_dir, args.split, img_size, args.batch_size,
+                              args.num_workers, False)
 
     model = build_model(model_name, 3, nc, pretrained=False,
                         head=ckpt.get("head", "flat"), class_names=class_names,
@@ -92,6 +105,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Boundary-tolerant IoU per class")
     p.add_argument("--data_dir", required=True)
     p.add_argument("--checkpoint_path", required=True)
+    p.add_argument("--dataset", default="s2ds", choices=["concrete", "s2ds"])
     p.add_argument("--split", default="test")
     p.add_argument("--k", type=int, nargs="+", default=[1, 2, 3, 5])
     p.add_argument("--variant", default="7class", choices=["6class", "7class", "merged6", "orig8"])
