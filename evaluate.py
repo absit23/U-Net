@@ -11,6 +11,7 @@ import torch
 
 from configs import get_class_names, get_mask_remap
 from datasets import build_loader, resolve_split_dirs
+from datasets.s2ds import resolve_split_dirs as resolve_s2ds_split_dirs
 from models import build_model
 from training.checkpoint import load_checkpoint
 from training.class_weights import resolve_class_weights
@@ -40,20 +41,34 @@ def main(args):
         raise FileNotFoundError(f"Checkpoint not found: '{args.checkpoint_path}'")
     ckpt = load_checkpoint(args.checkpoint_path, device)
 
-    class_names = ckpt.get("class_names") or get_class_names(args.variant)
+    is_s2ds = args.dataset == "s2ds"
+    if is_s2ds:
+        from datasets.s2ds import S2DS_CLASSES
+        class_names = ckpt.get("class_names") or S2DS_CLASSES
+    else:
+        class_names = ckpt.get("class_names") or get_class_names(args.variant)
     model_name = ckpt.get("model_name", args.model_name)
     img_size = args.img_size or ckpt.get("img_size", 512)
     num_classes = len(class_names)
+    print(f"Dataset: {args.dataset} | img_size {img_size} | classes {num_classes}")
 
-    split = "test" if resolve_split_dirs(args.data_dir, "test") else "valid"
+    resolver = resolve_s2ds_split_dirs if is_s2ds else resolve_split_dirs
+    split = "test" if resolver(args.data_dir, "test") else "valid"
     if split == "valid":
         print("WARNING: no test split found; evaluating on 'valid'. Do not report this as a test result.")
-    remap = get_mask_remap(ckpt.get("variant", args.variant))
-    if remap is not None:
-        print("NOTE: this checkpoint uses merged class IDs, so the ground truth is merged too.\n"
-              "      For the full taxonomy use reconstruct_eval.py instead.")
-    loader = build_loader(args.data_dir, split, img_size, args.batch_size, args.num_workers,
-                          False, remap=remap)
+
+    if is_s2ds:
+        from datasets.s2ds import build_s2ds_loader
+        remap = None
+        loader = build_s2ds_loader(args.data_dir, split, img_size, args.batch_size,
+                                   args.num_workers, is_train=False, shuffle=False)
+    else:
+        remap = get_mask_remap(ckpt.get("variant", args.variant))
+        if remap is not None:
+            print("NOTE: this checkpoint uses merged class IDs, so the ground truth is merged too.\n"
+                  "      For the full taxonomy use reconstruct_eval.py instead.")
+        loader = build_loader(args.data_dir, split, img_size, args.batch_size, args.num_workers,
+                              False, remap=remap)
 
     #model = build_model(model_name, 3, num_classes, pretrained=False).to(device)
     model = build_model(model_name, 3, num_classes, pretrained=False,
@@ -63,7 +78,10 @@ def main(args):
     model.load_state_dict(ckpt["model_state_dict"])
 
     # Same (weighted) loss as training so test loss is comparable with val loss.
-    saved = ckpt.get("class_weights") or resolve_class_weights(None, class_names, args.data_dir)
+    saved = ckpt.get("class_weights")
+    if saved is None:
+        saved = ([1.0] * num_classes if is_s2ds
+                 else resolve_class_weights(None, class_names, args.data_dir))
     weights = torch.tensor(saved, dtype=torch.float32, device=device)
     criterion = WeightedCombinedLoss(num_classes, class_weights=weights)
 
@@ -80,6 +98,8 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Evaluate a concrete-damage segmentation checkpoint")
     p.add_argument("--data_dir", required=True)
     p.add_argument("--checkpoint_path", required=True)
+    p.add_argument("--dataset", default="s2ds", choices=["concrete", "s2ds"],
+                   help="s2ds = Structural Defects Dataset | concrete = the Roboflow/Mendeley export")
     p.add_argument("--variant", default="7class", choices=["6class", "7class", "merged6", "orig8"], help="Only used if the checkpoint has no class names")
     p.add_argument("--model_name", default="unet_mobilenet", help="Only used if the checkpoint has no model name")
     p.add_argument("--img_size", type=int, default=None, help="Default: value stored in the checkpoint")
