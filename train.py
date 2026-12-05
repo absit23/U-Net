@@ -64,6 +64,12 @@ def parse_args():
     p.add_argument("--tversky_alpha", type=float, default=0.3)
     p.add_argument("--tversky_beta", type=float, default=0.7)
     p.add_argument("--focal_gamma", type=float, default=2.0)
+    p.add_argument("--val_img_size", type=int, default=None,
+                   help="Input size for validation; default = --img_size. Set this when the "
+                        "training images are tiles and the validation images are whole patches, "
+                        "so both are seen at native scale (S2DS: --img_size 512 --val_img_size 1024)")
+    p.add_argument("--val_batch_size", type=int, default=None,
+                   help="Batch size for validation; default scales --batch_size down by the area ratio")
     p.add_argument("--seed", type=int, default=None,
                    help="fix the random seed so a run can be repeated; omit for an unseeded run")
     p.add_argument("--pretrained", action=argparse.BooleanOptionalAction, default=True)
@@ -114,9 +120,18 @@ def main(args):
         if cp is not None:
             print("Copy-paste is not wired for S2DS; ignoring --cp_prob.")
         print(f"Augmentation profile: {args.aug}")
+        # Validation may need a different input size from training. With tiled
+        # training data the tiles are 512 at native scale while the validation
+        # patches are whole 1024s: validating at 512 would resize them to half
+        # scale, so the checkpoint would be selected on a signal the model was
+        # never trained for. --val_img_size keeps both at native scale.
+        val_size = args.val_img_size or args.img_size
+        val_bs = args.val_batch_size or max(1, args.batch_size // max(1, (val_size // args.img_size) ** 2))
+        if val_size != args.img_size:
+            print(f"Validation at {val_size}px (batch {val_bs}), training at {args.img_size}px.")
         train_loader = build_s2ds_loader(args.data_dir, "train", args.img_size, args.batch_size,
                                          args.num_workers, True, pin, aug=args.aug)
-        val_loader = build_s2ds_loader(args.data_dir, "valid", args.img_size, args.batch_size,
+        val_loader = build_s2ds_loader(args.data_dir, "valid", val_size, val_bs,
                                        args.num_workers, False, pin, aug=args.aug)
     else:
         train_loader = build_loader(args.data_dir, "train", args.img_size, args.batch_size, args.num_workers, True, pin,
