@@ -26,8 +26,20 @@ from training.tracker import ExperimentTracker, get_next_exp_name, new_history, 
 def parse_args():
     p = argparse.ArgumentParser(description="Train concrete-damage segmentation models")
     p.add_argument("--data_dir", required=True, help="Dataset root with train/ and valid/")
-    p.add_argument("--aug", default="s2ds", choices=["s2ds", "generic"],
-                   help="s2ds: the augmentation Benz & Rodehorst report | generic: this repo's usual profile")
+    p.add_argument("--aug", default="s2ds", choices=["s2ds", "fortress", "generic"],
+                   help="s2ds: the augmentation Benz & Rodehorst report | fortress: flip, "
+                        "rotation, perspective, elastic, histogram equalisation | generic: "
+                        "this repo's usual profile")
+    p.add_argument("--dli_prob", type=float, default=0.0,
+                   help="Dynamic Label Injection probability per training image (0 = off). "
+                        "Pastes transformed minority-class defect patches into background regions.")
+    p.add_argument("--dli_classes", default=None,
+                   help="Class IDs to inject, comma-separated; default = all defect classes. "
+                        "S2DS IDs: 1 Crack, 2 Spalling, 3 Corrosion, 4 Efflorescence, 5 Vegetation")
+    p.add_argument("--dli_max", type=int, default=2, help="Max patches pasted per image")
+    p.add_argument("--dli_poisson", type=float, default=0.5,
+                   help="Fraction of pastes using Poisson blending; the rest are cut-paste, "
+                        "which preserves the patch's own colour")
     p.add_argument("--dataset", default="concrete", choices=["concrete", "s2ds"],
                    help="concrete = the Roboflow/Mendeley export | s2ds = Structural Defects Dataset")
     p.add_argument("--variant", default="7class",
@@ -129,8 +141,16 @@ def main(args):
         val_bs = args.val_batch_size or max(1, args.batch_size // max(1, (val_size // args.img_size) ** 2))
         if val_size != args.img_size:
             print(f"Validation at {val_size}px (batch {val_bs}), training at {args.img_size}px.")
+        dli_ids = ([int(v) for v in args.dli_classes.split(",")]
+                   if args.dli_classes else None)
+        if args.dli_prob > 0:
+            shown = dli_ids if dli_ids is not None else "all defect classes"
+            print(f"Dynamic Label Injection: p={args.dli_prob}, max {args.dli_max} patches, "
+                  f"{args.dli_poisson:.0%} Poisson-blended, classes {shown}")
         train_loader = build_s2ds_loader(args.data_dir, "train", args.img_size, args.batch_size,
-                                         args.num_workers, True, pin, aug=args.aug)
+                                         args.num_workers, True, pin, aug=args.aug,
+                                         dli_prob=args.dli_prob, dli_classes=dli_ids,
+                                         dli_max=args.dli_max, dli_poisson=args.dli_poisson)
         val_loader = build_s2ds_loader(args.data_dir, "valid", val_size, val_bs,
                                        args.num_workers, False, pin, aug=args.aug)
     else:

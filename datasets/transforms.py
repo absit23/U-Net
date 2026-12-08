@@ -1,4 +1,5 @@
 import albumentations as A
+import cv2
 from albumentations.pytorch import ToTensorV2
 
 MEAN = (0.485, 0.456, 0.406)
@@ -15,6 +16,44 @@ def get_transforms(img_size=512, is_train=True):
             A.RandomRotate90(p=0.5),
             A.Affine(scale=(0.9, 1.1), translate_percent=(-0.0625, 0.0625), rotate=(-45, 45), p=0.5),
             A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1, p=0.4),
+            A.Normalize(mean=MEAN, std=STD),
+            ToTensorV2(),
+        ])
+    return A.Compose([
+        A.Resize(img_size, img_size),
+        A.Normalize(mean=MEAN, std=STD),
+        ToTensorV2(),
+    ])
+
+
+def get_fortress_transforms(img_size=512, is_train=True):
+    """The standard pipeline reported alongside Dynamic Label Injection:
+
+        "horizontal flipping, rotation (30 and 50 degrees), perspective and
+         elastic transformations, and histogram equalization"
+
+    Rotation is given as a +/-50 range rather than two discrete angles, which
+    covers both of theirs and is the usual implementation. Histogram
+    equalisation is the one addition that should also help on Babil, where the
+    lighting will not match the S2DS capture conditions.
+
+    Note what is NOT here, because their list does not have it either: no
+    hue/saturation jitter, no cutout, no mosaic. The injection of defect
+    patches is handled separately in datasets/dli.py, not by albumentations.
+    """
+    if is_train:
+        return A.Compose([
+            A.Resize(img_size, img_size),
+            A.HorizontalFlip(p=0.5),
+            A.Affine(rotate=(-50, 50), interpolation=cv2.INTER_LINEAR,
+                     mask_interpolation=cv2.INTER_NEAREST,
+                     border_mode=cv2.BORDER_CONSTANT, fill=0, fill_mask=0, p=0.8),
+            A.Perspective(scale=(0.05, 0.10), fit_output=False, p=0.3),
+            A.ElasticTransform(alpha=40.0, sigma=6.0,
+                               interpolation=cv2.INTER_LINEAR,
+                               mask_interpolation=cv2.INTER_NEAREST,
+                               border_mode=cv2.BORDER_CONSTANT, p=0.3),
+            A.Equalize(p=0.3),
             A.Normalize(mean=MEAN, std=STD),
             ToTensorV2(),
         ])

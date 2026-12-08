@@ -29,7 +29,7 @@ import cv2
 import numpy as np
 from torch.utils.data import Dataset, DataLoader
 
-from .transforms import get_s2ds_transforms, get_transforms
+from .transforms import get_fortress_transforms, get_s2ds_transforms, get_transforms
 
 IMG_EXTS = (".png", ".jpg", ".jpeg")
 LABEL_SUFFIX = "_lab"
@@ -112,11 +112,18 @@ def resolve_split_dirs(root, split):
 class S2DSDataset(Dataset):
     """One item = (image tensor [3,S,S], mask tensor [S,S] of class indices)."""
 
-    def __init__(self, images_dir, labels_dir, transform=None, strict=True):
+    def __init__(self, images_dir, labels_dir, transform=None, strict=True,
+                 dli_prob=0.0, dli_classes=None, dli_max=2, dli_poisson=0.5):
         self.images_dir = images_dir
         self.labels_dir = labels_dir
         self.transform = transform
         self.strict = strict
+        self.dli_prob = float(dli_prob)
+        self.dli_max = int(dli_max)
+        self.dli_poisson = float(dli_poisson)
+        self.dli_classes = dli_classes
+        self._bank = None
+        self._rng = None
         flat = os.path.abspath(images_dir) == os.path.abspath(labels_dir)
         self.image_filenames = sorted(
             f for f in os.listdir(images_dir)
@@ -127,6 +134,14 @@ class S2DSDataset(Dataset):
 
     def __len__(self):
         return len(self.image_filenames)
+
+    def build_bank(self, verbose=False):
+        """Patch bank for DLI. Built on first use so it happens inside the
+        worker process rather than being pickled across from the parent."""
+        from .dli import PatchBank
+        ids = self.dli_classes if self.dli_classes is not None else DEFECT_IDX
+        self._bank = PatchBank(self, ids, verbose=verbose)
+        return self._bank
 
     def label_path(self, img_name):
         stem, ext = os.path.splitext(img_name)
@@ -155,9 +170,27 @@ class S2DSDataset(Dataset):
             raise FileNotFoundError(f"Failed to read label: {path}")
         mask, _ = decode_mask(label, strict=self.strict)
 
+        # Dynamic Label Injection, at native resolution so a pasted patch is
+        # resized together with the image it lands in.
+        if self.dli_prob > 0:
+            if self._rng is None:
+                import numpy as _np
+                self._rng = _np.random.default_rng()
+            if self._bank is None:
+                self.build_bank()
+            if self._rng.random() < self.dli_prob:
+                from .dli import inject
+                image, mask = inject(image, mask, self._bank, self._rng,
+                                     n_max=self.dli_max,
+                                     poisson_ratio=self.dli_poisson)
+
         if self.transform is not None:
             out = self.transform(image=image, mask=mask)
             image, mask = out["image"], out["mask"]
+        else:
+            import torch
+            image = torch.from_numpy(np.ascontiguousarray(image.transpose(2, 0, 1)))
+            mask = torch.from_numpy(np.ascontiguousarray(mask))
         return {"image": image, "mask": mask.long()}
 
 
@@ -178,9 +211,15 @@ def compute_s2ds_frequencies(root, split="train", strict=True):
 
 def build_s2ds_loader(root, split, img_size=512, batch_size=8, num_workers=2,
                       is_train=None, pin_memory=False, shuffle=None, strict=True,
-                      aug="s2ds"):
-    """aug: 's2ds' reproduces the published augmentation (default, so the baseline
-    is comparable to their numbers); 'generic' uses this repo's usual profile."""
+                      aug="s2ds", dli_prob=0.0, dli_classes=None, dli_max=2,
+                      dli_poisson=0.5):
+    """aug: 's2ds' reproduces the published S2DS augmentation (default, so the
+    baseline is comparable to Benz & Rodehorst); 'fortress' is the FORTRESS
+    pipeline (flip, rotation, perspective, elastic, histogram equalisation);
+    'generic' is this repo's usual profile.
+
+    dli_prob > 0 adds Dynamic Label Injection on the training split only.
+    """
     if is_train is None:
         is_train = split == "train"
     if shuffle is None:
@@ -188,7 +227,11 @@ def build_s2ds_loader(root, split, img_size=512, batch_size=8, num_workers=2,
     dirs = resolve_split_dirs(root, split)
     if dirs is None:
         raise FileNotFoundError(f"No '{split}' folder under '{root}'.")
-    make = get_s2ds_transforms if aug == "s2ds" else get_transforms
-    dataset = S2DSDataset(*dirs, transform=make(img_size, is_train), strict=strict)
+    make = {"s2ds": get_s2ds_transforms,
+            "fortress": get_fortress_transforms}.get(aug, get_transforms)
+    dataset = S2DSDataset(*dirs, transform=make(img_size, is_train), strict=strict,
+                          dli_prob=dli_prob if is_train else 0.0,
+                          dli_classes=dli_classes, dli_max=dli_max,
+                          dli_poisson=dli_poisson)
     return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle,
                       num_workers=num_workers, pin_memory=pin_memory)
