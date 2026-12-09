@@ -86,6 +86,36 @@ the official split; its S2DS numbers are comparable and should be extracted.
 
 ---
 
+## Results table for the paper
+
+Filled as runs complete. Params are measured by instantiation with 7 classes,
+not quoted from other papers — DeltaSeg's table lists SegFormer at 2.67M where
+ours measures 3.72M, because the implementations differ.
+
+| Model | Params (M) | GFLOPs | mIoU (%) | mDice (%) | Precision (%) | Recall (%) | FPS |
+|---|---|---|---|---|---|---|---|
+| U-Net | 31.04 | | | | | | |
+| DeepLabV3+ | 22.44 | | | | | | |
+| U-Net++ | — | | | | | | |
+| SegFormer-B0 | 3.72 | | 75.4 | 84.5 | 84.0 | 86.9 | |
+| EGE-UNet | — | | | | | | |
+| SA-UNet | — | | | | | | |
+| **Proposed model** | **3.46** | | **76.3 ± 0.5** | **85.9** | **86.7** | **86.0** | |
+
+Baseline row is U-Net + MobileNetV3, mean of three runs. SegFormer-B0 is n=1
+so far; r2 and r3 are queued because it carries the thin/areal opposition claim.
+
+**Not yet in the repo:** U-Net++, EGE-UNet (2.83M), SA-UNet (538,707 in the
+original paper — ICPR 2020, peer reviewed, and the best Crack score in
+DeltaSeg's table). These need implementing before the table can be finished.
+
+**GFLOPs and FPS are not measured yet.** `torchinfo` already reports mult-adds
+during training (26.35G for unet_mobilenet at batch 8 → ~3.3 GMac per image);
+decide once whether the column reports MACs or FLOPs (= 2× MACs) and state it
+in the caption, because papers differ and reviewers check.
+
+---
+
 ## Runs
 
 | Run | What it tested | Result | Verdict |
