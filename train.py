@@ -82,6 +82,10 @@ def parse_args():
                         "so both are seen at native scale (S2DS: --img_size 512 --val_img_size 1024)")
     p.add_argument("--val_batch_size", type=int, default=None,
                    help="Batch size for validation; default scales --batch_size down by the area ratio")
+    p.add_argument("--psf_stages", default="",
+                   help="Decoder stages to put PSF on, comma-separated, e.g. 4 or 3,4. "
+                        "Empty (default) = baseline, no PSF. Stage 4 is the highest-resolution "
+                        "UpBlock. Stored in the checkpoint so evaluation rebuilds it automatically.")
     p.add_argument("--seed", type=int, default=None,
                    help="fix the random seed so a run can be repeated; omit for an unseeded run")
     p.add_argument("--pretrained", action=argparse.BooleanOptionalAction, default=True)
@@ -167,10 +171,13 @@ def main(args):
                              f"in the variant's class list; got {class_names}.")
         print("Ordinal stages: " + " -> ".join(f"{class_names[c]}({c})" for c in chain))
 
+    psf_stages = tuple(int(v) for v in args.psf_stages.split(",") if v.strip()) if args.psf_stages else ()
+    if psf_stages:
+        print(f"PSF (pixel-wise competitive skip fusion) at decoder stage(s) {psf_stages}")
     model = build_model(args.model_name, 3, num_classes, args.pretrained,
                     head=args.head, class_names=class_names,
                     use_bag=args.use_bag, use_osh=args.use_osh,
-                    n_stages=max(len(chain), 2)).to(device)
+                    n_stages=max(len(chain), 2), psf_stages=psf_stages).to(device)
     
     print_model_summary(model, args.model_name, args.batch_size, args.img_size, device)
 
@@ -257,6 +264,7 @@ def main(args):
             "history": history, "variant": args.variant, "class_names": class_names,
             "model_name": args.model_name, "head": args.head, "img_size": args.img_size, "class_weights": weights,
             "use_bag": args.use_bag, "use_osh": args.use_osh, "n_stages": max(len(chain), 2),
+            "psf_stages": psf_stages,
         }
         save_checkpoint(last_path(exp_dir, args.model_name), state)
         if is_best:

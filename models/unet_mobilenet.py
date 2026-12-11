@@ -1,5 +1,9 @@
 """U-Net with an ImageNet-pretrained MobileNetV3-Large encoder (~3.4M params).
-PSF (pixel-wise competitive skip fusion) at up4 by default."""
+
+PSF (pixel-wise competitive skip fusion) is OPT-IN: psf_stages defaults to (),
+so this class stays bit-identical to the baseline whose checkpoints already
+exist. Pass --psf_stages 4 to enable it; the choice is stored in the checkpoint
+so evaluation rebuilds the same architecture without being told again."""
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -51,7 +55,7 @@ class UpBlock(nn.Module):
 
 class UNetMobileNetV3(nn.Module):
     def __init__(self, n_channels=3, n_classes=7, pretrained=True, head="flat",
-                 class_names=None, psf_stages=(4,)):
+                 class_names=None, psf_stages=()):
         super().__init__()
         self.n_channels = n_channels
         self.n_classes = n_classes

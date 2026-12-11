@@ -3,7 +3,7 @@ import torch.nn as nn
 
 
 def build_model(model_name, n_channels=3, n_classes=7, pretrained=True, head="flat",
-                class_names=None, use_bag=True, use_osh=False, n_stages=4):
+                class_names=None, use_bag=True, use_osh=False, n_stages=4, psf_stages=()):
     name = model_name.lower()
     if head != "flat" and name not in ("unet_mobilenet", "mobilenet_unet", "sob_unet"):
         raise ValueError(f"--head {head} is only implemented for unet_mobilenet.")
@@ -16,7 +16,8 @@ def build_model(model_name, n_channels=3, n_classes=7, pretrained=True, head="fl
         return UNet(n_channels, n_classes)
     if name in ("unet_mobilenet", "mobilenet_unet"):
         from .unet_mobilenet import UNetMobileNetV3
-        return UNetMobileNetV3(n_channels, n_classes, pretrained, head, class_names)
+        return UNetMobileNetV3(n_channels, n_classes, pretrained, head, class_names,
+                               psf_stages=psf_stages)
     if name in ("deeplabv3plus", "deeplabv3+"):
         from .deeplabv3plus import DeepLabV3Plus
         return DeepLabV3Plus(n_channels, n_classes, pretrained)

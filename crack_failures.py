@@ -105,7 +105,8 @@ def main(args):
                         head=ckpt.get("head", "flat"), class_names=class_names,
                         use_bag=ckpt.get("use_bag", True),
                         use_osh=ckpt.get("use_osh", False),
-                        n_stages=ckpt.get("n_stages", 4)).to(device)
+                        n_stages=ckpt.get("n_stages", 4),
+                        psf_stages=ckpt.get("psf_stages", ())).to(device)
     model.load_state_dict(ckpt["model_state_dict"])
     model.eval()
 
