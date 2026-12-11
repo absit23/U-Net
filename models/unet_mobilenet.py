@@ -14,9 +14,10 @@ class KSFA(nn.Module):
     Paper-specified: cascaded DW3x3 -> DW5x5(d=2); 1x1 to C/2 per branch; S_avg = channel
     mean of F_m (after reduction); GAP -> fc1 -> BN -> ReLU -> fc2 -> softmax over 2 branches;
     U = A1*(a1*S) + A2*(a2*S); G = sigmoid(1x1(U)); out = X * G (no residual).
-    Our assumption (not stated in paper): MLP reduction r=4."""
+    Our assumption (not stated in paper): MLP reduction r=4.
+    residual=True (our variant): out = X + alpha * (X * G), alpha learnable, init 0.1."""
 
-    def __init__(self, c, r=4):
+    def __init__(self, c, r=4, residual=False):
         super().__init__()
         h = c // 2
         self.dw3 = nn.Conv2d(c, c, 3, padding=1, groups=c)
@@ -28,6 +29,9 @@ class KSFA(nn.Module):
         self.fc2 = nn.Conv2d(c // r, c, 1)
         self.out = nn.Conv2d(h, c, 1)
         self.h = h
+        self.residual = residual
+        if residual:
+            self.alpha = nn.Parameter(torch.tensor(0.1))
 
     def forward(self, x):
         a1 = self.dw3(x)
@@ -39,6 +43,8 @@ class KSFA(nn.Module):
         w = torch.softmax(z.view(z.size(0), 2, self.h, 1, 1), dim=1)
         u = t1 * (w[:, 0] * s) + t2 * (w[:, 1] * s)          # B, C/2, H, W
         g = torch.sigmoid(self.out(u))
+        if self.residual:
+            return x + self.alpha * (x * g)
         return x * g
 
 
@@ -81,7 +87,7 @@ class UpBlock(nn.Module):
 
 class UNetMobileNetV3(nn.Module):
     def __init__(self, n_channels=3, n_classes=7, pretrained=True, head="flat",
-                 class_names=None, psf_stages=(), use_ksfa=False):
+                 class_names=None, psf_stages=(), use_ksfa=False, ksfa_residual=False):
         super().__init__()
         self.n_channels = n_channels
         self.n_classes = n_classes
@@ -97,7 +103,7 @@ class UNetMobileNetV3(nn.Module):
         self.down2 = features[4:7]    # 40,  H/8
         self.down3 = features[7:13]   # 112, H/16
         self.down4 = features[13:16]  # 160, H/32 (bottleneck)
-        self.ksfa = KSFA(160) if use_ksfa else None
+        self.ksfa = KSFA(160, residual=ksfa_residual) if use_ksfa else None
 
         def psf(stage, c_skip, c_deep):
             return PSF(c_skip, c_deep) if stage in self.psf_stages else None

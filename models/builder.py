@@ -5,7 +5,7 @@ import torch.nn as nn
 def build_model(model_name, n_channels=3, n_classes=7, pretrained=True, head="flat",
                 class_names=None, use_bag=True, use_osh=False, n_stages=4):
     name = model_name.lower()
-    if head != "flat" and name not in ("unet_mobilenet", "mobilenet_unet", "sob_unet"):
+    if head != "flat" and name not in ("unet_mobilenet", "mobilenet_unet", "sob_unet", *MNV3_VARIANTS):
         raise ValueError(f"--head {head} is only implemented for unet_mobilenet.")
     if name in ("sob_unet", "sob"):
         from .sob_unet import SOBUNet
@@ -17,6 +17,12 @@ def build_model(model_name, n_channels=3, n_classes=7, pretrained=True, head="fl
     if name in ("unet_mobilenet", "mobilenet_unet"):
         from .unet_mobilenet import UNetMobileNetV3
         return UNetMobileNetV3(n_channels, n_classes, pretrained, head, class_names)
+    # Novelty variants of the MobileNetV3 U-Net (names are stored in checkpoints,
+    # so evaluate.py rebuilds the right variant automatically).
+    if name in MNV3_VARIANTS:
+        from .unet_mobilenet import UNetMobileNetV3
+        return UNetMobileNetV3(n_channels, n_classes, pretrained, head, class_names,
+                               **MNV3_VARIANTS[name])
     if name in ("deeplabv3plus", "deeplabv3+"):
         from .deeplabv3plus import DeepLabV3Plus
         return DeepLabV3Plus(n_channels, n_classes, pretrained)
@@ -32,8 +38,14 @@ def build_model(model_name, n_channels=3, n_classes=7, pretrained=True, head="fl
     raise ValueError(f"Unknown model_name '{model_name}'. Available: {AVAILABLE_MODELS}")
 
 
+MNV3_VARIANTS = {
+    "unet_mobilenet_psf4": dict(psf_stages=(4,)),                  # PSF at up4 (tested, failed)
+    "unet_mobilenet_ksfa": dict(use_ksfa=True),                    # KSFA as published (tested, no effect)
+    "unet_mobilenet_ksfa_res": dict(use_ksfa=True, ksfa_residual=True),  # X + alpha*(X*G)
+}
+
 AVAILABLE_MODELS = ["unet", "unet_mobilenet", "deeplabv3plus", "unet_resnet34", "segformer",
-                    "segformer_b0", "sob_unet"]
+                    "segformer_b0", "sob_unet"] + list(MNV3_VARIANTS)
 
 
 def print_model_summary(model, model_name, batch_size, img_size, device):
