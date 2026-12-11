@@ -1,5 +1,5 @@
 """U-Net with an ImageNet-pretrained MobileNetV3-Large encoder (~3.4M params).
-Optional PSF (skip fusion) and KSFA (bottleneck, from DAMF-Net). Default: KSFA on, PSF off."""
+Optional PSF (skip fusion) and KSFA (bottleneck, from DAMF-Net). Default: both off (= baseline)."""
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -81,7 +81,7 @@ class UpBlock(nn.Module):
 
 class UNetMobileNetV3(nn.Module):
     def __init__(self, n_channels=3, n_classes=7, pretrained=True, head="flat",
-                 class_names=None, psf_stages=(), use_ksfa=True):
+                 class_names=None, psf_stages=(), use_ksfa=False):
         super().__init__()
         self.n_channels = n_channels
         self.n_classes = n_classes

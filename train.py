@@ -7,7 +7,9 @@ Colab example:
 """
 import argparse
 import os
+import random
 
+import numpy as np
 import torch
 
 from configs import get_class_names, get_mask_remap, get_ordinal_chain, ORDINAL_CHAIN
@@ -82,8 +84,8 @@ def parse_args():
                         "so both are seen at native scale (S2DS: --img_size 512 --val_img_size 1024)")
     p.add_argument("--val_batch_size", type=int, default=None,
                    help="Batch size for validation; default scales --batch_size down by the area ratio")
-    p.add_argument("--seed", type=int, default=None,
-                   help="fix the random seed so a run can be repeated; omit for an unseeded run")
+    p.add_argument("--seed", type=int, default=0,
+                   help="random seed (default 0); pass -1 for an unseeded run")
     p.add_argument("--pretrained", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--resume", default=None, help="Checkpoint to resume from")
     p.add_argument("--runs_dir", default="runs", help="Where experiment folders are saved (use a Drive path on Colab)")
@@ -92,9 +94,9 @@ def parse_args():
 
 
 def main(args):
+    if args.seed is not None and args.seed < 0:
+        args.seed = None
     if args.seed is not None:
-        import random
-        import numpy as np
         random.seed(args.seed)
         np.random.seed(args.seed)
         torch.manual_seed(args.seed)
@@ -173,6 +175,16 @@ def main(args):
                     n_stages=max(len(chain), 2)).to(device)
     
     print_model_summary(model, args.model_name, args.batch_size, args.img_size, device)
+
+    # Re-seed after the model is built (and summarised): models with extra modules
+    # consume different amounts of randomness at init, so without this the same
+    # --seed would give different data order and augmentation across models.
+    if args.seed is not None:
+        s2 = args.seed + 1000
+        random.seed(s2)
+        np.random.seed(s2)
+        torch.manual_seed(s2)
+        torch.cuda.manual_seed_all(s2)
 
     if is_s2ds:
         from datasets.s2ds import compute_s2ds_frequencies
