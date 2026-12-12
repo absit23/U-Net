@@ -48,6 +48,41 @@ class KSFA(nn.Module):
         return x * g
 
 
+class EMA(nn.Module):
+    """Efficient Multi-Scale Attention (Ouyang et al., ICASSP 2023), copied verbatim from the
+    authors' official code: github.com/YOLOonMe/EMA-attention-module.
+    Used as in PID-MHENet (MFEDB): applied to the high-resolution detail (skip) features
+    at the two highest-resolution decoder stages."""
+
+    def __init__(self, channels, c2=None, factor=32):
+        super(EMA, self).__init__()
+        self.groups = factor
+        assert channels // self.groups > 0
+        self.softmax = nn.Softmax(-1)
+        self.agp = nn.AdaptiveAvgPool2d((1, 1))
+        self.pool_h = nn.AdaptiveAvgPool2d((None, 1))
+        self.pool_w = nn.AdaptiveAvgPool2d((1, None))
+        self.gn = nn.GroupNorm(channels // self.groups, channels // self.groups)
+        self.conv1x1 = nn.Conv2d(channels // self.groups, channels // self.groups, kernel_size=1, stride=1, padding=0)
+        self.conv3x3 = nn.Conv2d(channels // self.groups, channels // self.groups, kernel_size=3, stride=1, padding=1)
+
+    def forward(self, x):
+        b, c, h, w = x.size()
+        group_x = x.reshape(b * self.groups, -1, h, w)  # b*g,c//g,h,w
+        x_h = self.pool_h(group_x)
+        x_w = self.pool_w(group_x).permute(0, 1, 3, 2)
+        hw = self.conv1x1(torch.cat([x_h, x_w], dim=2))
+        x_h, x_w = torch.split(hw, [h, w], dim=2)
+        x1 = self.gn(group_x * x_h.sigmoid() * x_w.permute(0, 1, 3, 2).sigmoid())
+        x2 = self.conv3x3(group_x)
+        x11 = self.softmax(self.agp(x1).reshape(b * self.groups, -1, 1).permute(0, 2, 1))
+        x12 = x2.reshape(b * self.groups, c // self.groups, -1)  # b*g, c//g, hw
+        x21 = self.softmax(self.agp(x2).reshape(b * self.groups, -1, 1).permute(0, 2, 1))
+        x22 = x1.reshape(b * self.groups, c // self.groups, -1)  # b*g, c//g, hw
+        weights = (torch.matmul(x11, x12) + torch.matmul(x21, x22)).reshape(b * self.groups, 1, h, w)
+        return (group_x * weights.sigmoid()).reshape(b, c, h, w)
+
+
 class PSF(nn.Module):
     """Pixel-wise competitive skip fusion (tested at up4, failed; kept for the record)."""
 
@@ -87,7 +122,7 @@ class UpBlock(nn.Module):
 
 class UNetMobileNetV3(nn.Module):
     def __init__(self, n_channels=3, n_classes=7, pretrained=True, head="flat",
-                 class_names=None, psf_stages=(), use_ksfa=False, ksfa_residual=False):
+                 class_names=None, psf_stages=(), use_ksfa=False, ksfa_residual=False, ema_stages=()):
         super().__init__()
         self.n_channels = n_channels
         self.n_classes = n_classes
@@ -104,6 +139,12 @@ class UNetMobileNetV3(nn.Module):
         self.down3 = features[7:13]   # 112, H/16
         self.down4 = features[13:16]  # 160, H/32 (bottleneck)
         self.ksfa = KSFA(160, residual=ksfa_residual) if use_ksfa else None
+
+        # EMA on skip (detail) features. factor chosen so each group has 8 channels
+        # (our assumption; PID-MHENet does not report its factor). up4 skip: 16 ch, up3: 24 ch.
+        skip_ch = {1: 112, 2: 40, 3: 24, 4: 16}
+        self.ema = nn.ModuleDict({str(s): EMA(skip_ch[s], factor=skip_ch[s] // 8)
+                                  for s in ema_stages})
 
         def psf(stage, c_skip, c_deep):
             return PSF(c_skip, c_deep) if stage in self.psf_stages else None
@@ -123,9 +164,10 @@ class UNetMobileNetV3(nn.Module):
         if self.ksfa is not None:
             x5 = self.ksfa(x5)
 
-        x = self.up1(x5, x4)
-        x = self.up2(x, x3)
-        x = self.up3(x, x2)
-        x = self.up4(x, x1)
+        e = self.ema
+        x = self.up1(x5, e["1"](x4) if "1" in e else x4)
+        x = self.up2(x, e["2"](x3) if "2" in e else x3)
+        x = self.up3(x, e["3"](x2) if "3" in e else x2)
+        x = self.up4(x, e["4"](x1) if "4" in e else x1)
         x = F.interpolate(x, scale_factor=2, mode="bilinear", align_corners=True)
         return self.outc(x)

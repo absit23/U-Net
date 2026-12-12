@@ -41,7 +41,8 @@ def build_model(model_name, n_channels=3, n_classes=7, pretrained=True, head="fl
 MNV3_VARIANTS = {
     "unet_mobilenet_psf4": dict(psf_stages=(4,)),                  # PSF at up4 (tested, failed)
     "unet_mobilenet_ksfa": dict(use_ksfa=True),                    # KSFA as published (tested, no effect)
-    "unet_mobilenet_ksfa_res": dict(use_ksfa=True, ksfa_residual=True),  # X + alpha*(X*G)
+    "unet_mobilenet_ksfa_res": dict(use_ksfa=True, ksfa_residual=True),  # X + alpha*(X*G) (tested, no effect)
+    "unet_mobilenet_ema": dict(ema_stages=(3, 4)),                 # EMA on H/4 and H/2 skips (PID-MHENet MFEDB)
 }
 
 AVAILABLE_MODELS = ["unet", "unet_mobilenet", "deeplabv3plus", "unet_resnet34", "segformer",
