@@ -84,6 +84,10 @@ def parse_args():
                         "so both are seen at native scale (S2DS: --img_size 512 --val_img_size 1024)")
     p.add_argument("--val_batch_size", type=int, default=None,
                    help="Batch size for validation; default scales --batch_size down by the area ratio")
+    p.add_argument("--edge_loss_weight", type=float, default=1.0,
+                   help="weight of the edge BCE for models with an edge branch (unet_mobilenet_bacs)")
+    p.add_argument("--edge_pos_weight", type=float, default=1.0,
+                   help="BCE positive-class weight for edge pixels (1 = plain BCE as in BACS)")
     p.add_argument("--patience", type=int, default=0,
                    help="early stopping: stop after this many epochs without a new best val mIoU (0 = off)")
     p.add_argument("--seed", type=int, default=0,
@@ -228,6 +232,10 @@ def main(args):
     else:
         criterion = base_loss
         print(f"Loss: {describe}")
+    if getattr(model, "use_edge", False):
+        from training.edge_loss import EdgeAwareLoss
+        criterion = EdgeAwareLoss(criterion, args.edge_loss_weight, args.edge_pos_weight).to(device)
+        print(f"  + edge BCE (weight {args.edge_loss_weight}, pos_weight {args.edge_pos_weight})")
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
     metrics = SegmentationMetrics(num_classes)

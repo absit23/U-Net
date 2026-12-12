@@ -19,7 +19,7 @@ import torch.nn.functional as F
 from scipy import ndimage
 
 from datasets.s2ds import S2DS_CLASSES, build_s2ds_loader
-from models.unet_mobilenet import UNetMobileNetV3
+from models.builder import build_model
 from training.checkpoint import load_checkpoint
 
 SIZE_BINS = [(0, 500, "small (<500 px)"), (500, 5000, "medium (500-5k)"), (5000, 10**9, "large (>5k)")]
@@ -51,10 +51,9 @@ def main():
     sd = ck["model_state_dict"]
     names = ck.get("class_names") or S2DS_CLASSES
     nc = len(names)
-    model = UNetMobileNetV3(3, nc, False, ck.get("head", "flat"), names,
-                            psf_stages=tuple(i for i in range(1, 5) if any(k.startswith(f"up{i}.psf.") for k in sd)),
-                            use_ksfa=any(k.startswith("ksfa.") for k in sd)).to(dev)
-    model.load_state_dict(sd, strict=False)
+    model = build_model(ck.get("model_name", "unet_mobilenet"), 3, nc, pretrained=False,
+                        head=ck.get("head", "flat"), class_names=names).to(dev)
+    model.load_state_dict(sd)
     model.eval()
     loader = build_s2ds_loader(data_dir, "test", ck.get("img_size", 512), 4, 0, is_train=False, shuffle=False)
 

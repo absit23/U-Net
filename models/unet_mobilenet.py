@@ -7,6 +7,7 @@ import torchvision.models as tvm
 
 from .heads import build_head
 from .unet_parts import DoubleConv
+from .edge_branch import EdgeBranch, EdgeFusion
 
 
 class KSFA(nn.Module):
@@ -122,7 +123,8 @@ class UpBlock(nn.Module):
 
 class UNetMobileNetV3(nn.Module):
     def __init__(self, n_channels=3, n_classes=7, pretrained=True, head="flat",
-                 class_names=None, psf_stages=(), use_ksfa=False, ksfa_residual=False, ema_stages=()):
+                 class_names=None, psf_stages=(), use_ksfa=False, ksfa_residual=False, ema_stages=(),
+                 use_edge=False, edge_c=8):
         super().__init__()
         self.n_channels = n_channels
         self.n_classes = n_classes
@@ -153,7 +155,15 @@ class UNetMobileNetV3(nn.Module):
         self.up2 = UpBlock(128 + 40, 64, psf=psf(2, 40, 128))
         self.up3 = UpBlock(64 + 24, 32, psf=psf(3, 24, 64))
         self.up4 = UpBlock(32 + 16, 16, psf=psf(4, 16, 32))
-        self.outc = build_head(head, 16, class_names or [str(i) for i in range(n_classes)])
+        names = class_names or [str(i) for i in range(n_classes)]
+        self.use_edge = use_edge
+        if use_edge:
+            # Boundary stream (BACS-style): taps = decoder outputs up1..up4 (128, 64, 32, 16 ch).
+            self.edge = EdgeBranch([128, 64, 32, 16], c=edge_c)
+            self.edge_fusion = EdgeFusion(16, c=edge_c)
+            self.outc = build_head(head, edge_c, names)
+        else:
+            self.outc = build_head(head, 16, names)
 
     def forward(self, x):
         x1 = self.inc(x)
@@ -165,9 +175,14 @@ class UNetMobileNetV3(nn.Module):
             x5 = self.ksfa(x5)
 
         e = self.ema
-        x = self.up1(x5, e["1"](x4) if "1" in e else x4)
-        x = self.up2(x, e["2"](x3) if "2" in e else x3)
-        x = self.up3(x, e["3"](x2) if "3" in e else x2)
-        x = self.up4(x, e["4"](x1) if "4" in e else x1)
-        x = F.interpolate(x, scale_factor=2, mode="bilinear", align_corners=True)
-        return self.outc(x)
+        d1 = self.up1(x5, e["1"](x4) if "1" in e else x4)
+        d2 = self.up2(d1, e["2"](x3) if "2" in e else x3)
+        d3 = self.up3(d2, e["3"](x2) if "3" in e else x2)
+        d4 = self.up4(d3, e["4"](x1) if "4" in e else x1)
+        seg = F.interpolate(d4, scale_factor=2, mode="bilinear", align_corners=True)
+        if not self.use_edge:
+            return self.outc(seg)
+        edge = self.edge(x, [d1, d2, d3, d4])
+        out = self.outc(self.edge_fusion(seg, edge))
+        # Training returns the edge logit too, for the edge loss; evaluation returns the mask only.
+        return (out, edge) if self.training else out
