@@ -84,6 +84,8 @@ def parse_args():
                         "so both are seen at native scale (S2DS: --img_size 512 --val_img_size 1024)")
     p.add_argument("--val_batch_size", type=int, default=None,
                    help="Batch size for validation; default scales --batch_size down by the area ratio")
+    p.add_argument("--patience", type=int, default=0,
+                   help="early stopping: stop after this many epochs without a new best val mIoU (0 = off)")
     p.add_argument("--seed", type=int, default=0,
                    help="random seed (default 0); pass -1 for an unseeded run")
     p.add_argument("--pretrained", action=argparse.BooleanOptionalAction, default=True)
@@ -275,6 +277,10 @@ def main(args):
             save_checkpoint(best_path(exp_dir, args.model_name), state)
             tracker.save_confusion_matrix(val["confusion_matrix"])
             print(f"  -> new best saved (mIoU {best_miou:.4f})")
+        if args.patience > 0 and epoch - best_epoch >= args.patience:
+            print(f"Early stopping at epoch {epoch}: no improvement for {args.patience} epochs "
+                  f"(best {best_miou:.4f} at epoch {best_epoch}).")
+            break
 
     if best_metrics:
         print_results(f"BEST EPOCH {best_epoch}/{args.epochs}  ({args.exp_name})", best_metrics, class_names)
