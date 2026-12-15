@@ -22,6 +22,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .pdc import Conv2d as PDCConv2d, cd_conv
+
 
 class BasicBlock(nn.Module):
     def __init__(self, c):
@@ -60,12 +62,23 @@ class Sobel(nn.Module):
 class EdgeBranch(nn.Module):
     """Edge chain + Norm blocks + DFF. Returns (edge_logit [B,1,H,W], last edge features)."""
 
-    def __init__(self, tap_channels, c=8):
+    def __init__(self, tap_channels, c=8, edge_input="sobel", pdc_channels=8):
         super().__init__()
-        self.sobel = Sobel()
+        # edge_input = "sobel": RGB + fixed Sobel magnitude (BACS, 4 ch).
+        # edge_input = "pdc":   RGB + learnable central pixel difference conv (PiDiNet's first
+        #                       layer, init_block = Conv2d(cd, 3, C, 3, padding=1)), 3 + pdc_channels ch.
+        self.edge_input = edge_input
+        if edge_input == "sobel":
+            self.sobel = Sobel()
+            c_in = 4
+        elif edge_input == "pdc":
+            self.pdc = PDCConv2d(cd_conv, 3, pdc_channels, kernel_size=3, padding=1)
+            c_in = 3 + pdc_channels
+        else:
+            raise ValueError(f"edge_input must be 'sobel' or 'pdc', got {edge_input!r}")
         self.tap_proj = nn.ModuleList(conv1x1_bn(t, c) for t in tap_channels)
         self.entry = nn.ModuleList(
-            conv1x1_bn((4 if i == 0 else c) + c, c) for i in range(len(tap_channels)))
+            conv1x1_bn((c_in if i == 0 else c) + c, c) for i in range(len(tap_channels)))
         self.blocks = nn.ModuleList(BasicBlock(c) for _ in tap_channels)
         self.norm = nn.ModuleList(conv1x1_bn(c, 1) for _ in tap_channels)
         n = len(tap_channels)
@@ -74,7 +87,8 @@ class EdgeBranch(nn.Module):
 
     def forward(self, image, taps):
         size = image.shape[-2:]
-        e = torch.cat([image, self.sobel(image)], dim=1)                # 4 channels
+        edges = self.sobel(image) if self.edge_input == "sobel" else self.pdc(image)
+        e = torch.cat([image, edges], dim=1)                            # 4 (Sobel) or 3+C (PDC) channels
         levels = []
         for proj, entry, block, norm, t in zip(self.tap_proj, self.entry, self.blocks, self.norm, taps):
             t = F.interpolate(proj(t), size=size, mode="bilinear", align_corners=False)

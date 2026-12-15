@@ -124,7 +124,7 @@ class UpBlock(nn.Module):
 class UNetMobileNetV3(nn.Module):
     def __init__(self, n_channels=3, n_classes=7, pretrained=True, head="flat",
                  class_names=None, psf_stages=(), use_ksfa=False, ksfa_residual=False, ema_stages=(),
-                 use_edge=False, edge_c=8):
+                 use_edge=False, edge_c=8, edge_input="sobel"):
         super().__init__()
         self.n_channels = n_channels
         self.n_classes = n_classes
@@ -159,7 +159,7 @@ class UNetMobileNetV3(nn.Module):
         self.use_edge = use_edge
         if use_edge:
             # Boundary stream (BACS-style): taps = decoder outputs up1..up4 (128, 64, 32, 16 ch).
-            self.edge = EdgeBranch([128, 64, 32, 16], c=edge_c)
+            self.edge = EdgeBranch([128, 64, 32, 16], c=edge_c, edge_input=edge_input)
             self.edge_fusion = EdgeFusion(16, c=edge_c)
             self.outc = build_head(head, edge_c, names)
         else:
