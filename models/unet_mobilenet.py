@@ -8,6 +8,7 @@ import torchvision.models as tvm
 from .heads import build_head
 from .unet_parts import DoubleConv
 from .edge_branch import EdgeBranch, EdgeFusion
+from .pappm import PAPPM
 
 
 class KSFA(nn.Module):
@@ -124,7 +125,7 @@ class UpBlock(nn.Module):
 class UNetMobileNetV3(nn.Module):
     def __init__(self, n_channels=3, n_classes=7, pretrained=True, head="flat",
                  class_names=None, psf_stages=(), use_ksfa=False, ksfa_residual=False, ema_stages=(),
-                 use_edge=False, edge_c=8, edge_input="sobel"):
+                 use_edge=False, edge_c=8, edge_input="sobel", use_pappm=False, pappm_planes=96):
         super().__init__()
         self.n_channels = n_channels
         self.n_classes = n_classes
@@ -164,6 +165,10 @@ class UNetMobileNetV3(nn.Module):
             self.outc = build_head(head, edge_c, names)
         else:
             self.outc = build_head(head, 16, names)
+        # PAPPM context module on the H/32 bottleneck (PIDNet, CVPR 2023); 160 -> 160 ch so the
+        # decoder is unchanged. Built last so every other layer starts from the same random
+        # initialisation as the model without it (same seed).
+        self.pappm = PAPPM(160, pappm_planes, 160) if use_pappm else None
 
     def forward(self, x):
         x1 = self.inc(x)
@@ -173,6 +178,8 @@ class UNetMobileNetV3(nn.Module):
         x5 = self.down4(x4)
         if self.ksfa is not None:
             x5 = self.ksfa(x5)
+        if self.pappm is not None:
+            x5 = self.pappm(x5)
 
         e = self.ema
         d1 = self.up1(x5, e["1"](x4) if "1" in e else x4)

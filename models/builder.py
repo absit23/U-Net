@@ -45,6 +45,7 @@ MNV3_VARIANTS = {
     "unet_mobilenet_ema": dict(ema_stages=(3, 4)),                 # EMA on H/4 and H/2 skips (tested, no effect)
     "unet_mobilenet_bacs": dict(use_edge=True),                    # boundary stream (BACS-style), full-res output
     "unet_mobilenet_bacs_pdc": dict(use_edge=True, edge_input="pdc"),  # same, Sobel -> learnable PDC (cd), PiDiNet
+    "unet_mobilenet_bacs_pdc_pappm": dict(use_edge=True, edge_input="pdc", use_pappm=True),  # + PAPPM at H/32 (PIDNet)
 }
 
 AVAILABLE_MODELS = ["unet", "unet_mobilenet", "deeplabv3plus", "unet_resnet34", "segformer",
