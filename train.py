@@ -88,6 +88,9 @@ def parse_args():
                    help="weight of the edge BCE for models with an edge branch (unet_mobilenet_bacs)")
     p.add_argument("--edge_pos_weight", type=float, default=1.0,
                    help="BCE positive-class weight for edge pixels (1 = plain BCE as in BACS)")
+    p.add_argument("--fail_check_epoch", type=int, default=0,
+                   help="if > 0: at this epoch, stop the run if any non-background class has val IoU == 0 "
+                        "(a class that was never learned); 0 = off")
     p.add_argument("--patience", type=int, default=0,
                    help="early stopping: stop after this many epochs without a new best val mIoU (0 = off)")
     p.add_argument("--seed", type=int, default=0,
@@ -267,6 +270,16 @@ def main(args):
 
         print(f"Epoch [{epoch:03d}/{args.epochs:03d}] | Train {train_loss:.4f} | Val {val['loss']:.4f} | "
               f"mIoU {val['mIoU']:.4f} | F1 {val['mDice']:.4f} | P {val['mPrecision']:.4f} | R {val['mRecall']:.4f}")
+        pci = val.get("per_class_iou")
+        if pci is not None:
+            print("          per-class IoU | " + " | ".join(
+                f"{n[:5]} {v:.3f}" for n, v in zip(class_names, pci)))
+            if args.fail_check_epoch > 0 and epoch == args.fail_check_epoch:
+                dead = [n for n, v in zip(class_names[1:], pci[1:]) if v == 0]
+                if dead:
+                    print(f"FAILED RUN at epoch {epoch}: class(es) never learned (val IoU = 0): "
+                          f"{', '.join(dead)}. Stopping.")
+                    break
 
         is_best = val["mIoU"] > best_miou
         if is_best:
