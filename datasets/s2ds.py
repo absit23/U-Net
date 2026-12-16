@@ -175,7 +175,10 @@ class S2DSDataset(Dataset):
         if self.dli_prob > 0:
             if self._rng is None:
                 import numpy as _np
-                self._rng = _np.random.default_rng()
+                import torch as _torch
+                # Seeded from the worker's torch seed, which DataLoader derives
+                # from the global seed, so --seed also fixes the injections.
+                self._rng = _np.random.default_rng(_torch.initial_seed() % 2**32)
             if self._bank is None:
                 self.build_bank()
             if self._rng.random() < self.dli_prob:
