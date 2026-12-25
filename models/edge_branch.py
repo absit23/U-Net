@@ -1,22 +1,10 @@
-"""Boundary stream for the MobileNetV3 U-Net, adapted from BACS
-(Liu et al., "Two-Stream Boundary-Aware Neural Network for Concrete Crack Segmentation
-and Quantification", 2023).
+"""Independent Parallel Boundary Stream with PDC, DFF, and Residual Spatial Gating.
 
-Taken from the paper:
-  - edge input = RGB + Sobel gradient magnitude, full resolution
-      (per-channel sqrt(Gx^2 + Gy^2), combined sqrt(G_R^2 + G_G^2 + G_B^2), normalised to [0, 1])
-  - Basic block = conv3x3-BN-ReLU-conv3x3-BN + residual, ReLU
-  - chain of 4 Basic blocks, each receiving a tap from the segmentation branch
-  - Norm block = conv1x1-BN to 1 channel, one per Basic block
-  - DFF: weights learned from the 4th edge level (conv1x1-BN-ReLU-conv1x1-BN),
-         edge = sum_k w_k * F_ek
-  - final mask from concat(segmentation features, edge map) -> Basic block
-Our adaptations (not in the paper):
-  - taps are the four U-Net decoder outputs (up1..up4), reduced to C_e channels by a 1x1 conv
-    at their own resolution, then bilinearly upsampled to full resolution
-  - each tap joins the chain by concat + 1x1 conv to C_e channels
-  - edge width C_e = 8 (paper does not report it; chosen for compute)
-  - 7-class head at full resolution after the fusion Basic block
+Components:
+- Edge prior: learnable central-difference PDC (PiDiNet, Su et al., ICCV 2021 / TPAMI 2023)
+- Aggregation: parallel 1x1 projection & bilinear alignment of decoder features (d1..d4)
+- Fusion: Dynamic Feature Fusion (DFF, Hu et al., IJCAI 2019) or simple concat (for ablation)
+- Guidance: residual spatial gating (seg + alpha * seg * sigmoid(edge))
 """
 import torch
 import torch.nn as nn
@@ -25,87 +13,104 @@ import torch.nn.functional as F
 from .pdc import Conv2d as PDCConv2d, cd_conv
 
 
-class BasicBlock(nn.Module):
+class ConvBNReLU(nn.Module):
+    def __init__(self, cin, cout, k=3, p=1, groups=1):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Conv2d(cin, cout, k, padding=p, groups=groups, bias=False),
+            nn.BatchNorm2d(cout),
+            nn.ReLU(inplace=True),
+        )
+
+    def forward(self, x):
+        return self.net(x)
+
+
+class DWSepConvBlock(nn.Module):
+    """Lightweight depthwise-separable refinement block with residual."""
     def __init__(self, c):
         super().__init__()
-        self.body = nn.Sequential(
-            nn.Conv2d(c, c, 3, padding=1, bias=False), nn.BatchNorm2d(c), nn.ReLU(inplace=True),
-            nn.Conv2d(c, c, 3, padding=1, bias=False), nn.BatchNorm2d(c))
+        self.dw = ConvBNReLU(c, c, k=3, p=1, groups=c)
+        self.pw = nn.Sequential(
+            nn.Conv2d(c, c, 1, bias=False),
+            nn.BatchNorm2d(c),
+        )
         self.act = nn.ReLU(inplace=True)
 
     def forward(self, x):
-        return self.act(x + self.body(x))
-
-
-def conv1x1_bn(cin, cout):
-    return nn.Sequential(nn.Conv2d(cin, cout, 1, bias=False), nn.BatchNorm2d(cout))
-
-
-class Sobel(nn.Module):
-    """Gradient magnitude of the (de-normalised) RGB image, one channel in [0, 1]."""
-
-    def __init__(self, mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)):
-        super().__init__()
-        gx = torch.tensor([[-1., 0., 1.], [-2., 0., 2.], [-1., 0., 1.]])
-        k = torch.stack([gx, gx.t()]).unsqueeze(1).repeat(3, 1, 1, 1)   # [6,1,3,3]: (Gx,Gy) per RGB channel
-        self.register_buffer("k", k)
-        self.register_buffer("mean", torch.tensor(mean).view(1, 3, 1, 1))
-        self.register_buffer("std", torch.tensor(std).view(1, 3, 1, 1))
-
-    def forward(self, x):
-        rgb = x * self.std + self.mean                                  # back to [0, 1] pixel scale
-        g = F.conv2d(F.pad(rgb, (1, 1, 1, 1), mode="replicate"), self.k, groups=3)
-        g = g.pow(2).sum(dim=1, keepdim=True).sqrt()                    # sqrt(sum_c Gx^2 + Gy^2)
-        return g / (g.amax(dim=(2, 3), keepdim=True) + 1e-6)
+        return self.act(x + self.pw(self.dw(x)))
 
 
 class EdgeBranch(nn.Module):
-    """Edge chain + Norm blocks + DFF. Returns (edge_logit [B,1,H,W], last edge features)."""
-
-    def __init__(self, tap_channels, c=8, edge_input="sobel", pdc_channels=8):
+    """Parallel multi-scale boundary branch with optional PDC and DFF."""
+    def __init__(self, tap_channels, c=16, edge_input="pdc", pdc_channels=8, use_dff=True):
         super().__init__()
-        # edge_input = "sobel": RGB + fixed Sobel magnitude (BACS, 4 ch).
-        # edge_input = "pdc":   RGB + learnable central pixel difference conv (PiDiNet's first
-        #                       layer, init_block = Conv2d(cd, 3, C, 3, padding=1)), 3 + pdc_channels ch.
         self.edge_input = edge_input
-        if edge_input == "sobel":
-            self.sobel = Sobel()
-            c_in = 4
-        elif edge_input == "pdc":
+        self.use_dff = use_dff
+
+        if edge_input == "pdc":
             self.pdc = PDCConv2d(cd_conv, 3, pdc_channels, kernel_size=3, padding=1)
-            c_in = 3 + pdc_channels
+            c_prior = 3 + pdc_channels
+        elif edge_input == "none":
+            c_prior = 3
         else:
-            raise ValueError(f"edge_input must be 'sobel' or 'pdc', got {edge_input!r}")
-        self.tap_proj = nn.ModuleList(conv1x1_bn(t, c) for t in tap_channels)
-        self.entry = nn.ModuleList(
-            conv1x1_bn((c_in if i == 0 else c) + c, c) for i in range(len(tap_channels)))
-        self.blocks = nn.ModuleList(BasicBlock(c) for _ in tap_channels)
-        self.norm = nn.ModuleList(conv1x1_bn(c, 1) for _ in tap_channels)
-        n = len(tap_channels)
-        self.dff_w = nn.Sequential(nn.Conv2d(c, c, 1, bias=False), nn.BatchNorm2d(c), nn.ReLU(inplace=True),
-                                   nn.Conv2d(c, n, 1, bias=False), nn.BatchNorm2d(n))
+            raise ValueError(f"edge_input must be 'pdc' or 'none', got {edge_input!r}")
+
+        # Parallel projection for each decoder stage (d1..d4)
+        self.tap_projs = nn.ModuleList(
+            ConvBNReLU(tc, c, k=1, p=0) for tc in tap_channels
+        )
+        self.prior_proj = ConvBNReLU(c_prior, c, k=1, p=0)
+
+        n_branches = len(tap_channels) + 1  # prior + 4 decoder taps
+
+        if self.use_dff:
+            # Dynamic Feature Fusion (Hu et al., 2019): adaptive pixel-wise weights per branch
+            self.branch_logits = nn.ModuleList(
+                nn.Conv2d(c, 1, kernel_size=1) for _ in range(n_branches)
+            )
+            self.dff_weights = nn.Sequential(
+                ConvBNReLU(c * n_branches, c, k=1, p=0),
+                nn.Conv2d(c, n_branches, kernel_size=1),
+                nn.Softmax(dim=1),
+            )
+        else:
+            # Simple concat baseline for ablation
+            self.simple_fuse = nn.Sequential(
+                ConvBNReLU(c * n_branches, c, k=1, p=0),
+                DWSepConvBlock(c),
+                nn.Conv2d(c, 1, kernel_size=1),
+            )
 
     def forward(self, image, taps):
         size = image.shape[-2:]
-        edges = self.sobel(image) if self.edge_input == "sobel" else self.pdc(image)
-        e = torch.cat([image, edges], dim=1)                            # 4 (Sobel) or 3+C (PDC) channels
-        levels = []
-        for proj, entry, block, norm, t in zip(self.tap_proj, self.entry, self.blocks, self.norm, taps):
-            t = F.interpolate(proj(t), size=size, mode="bilinear", align_corners=False)
-            e = block(entry(torch.cat([e, t], dim=1)))
-            levels.append(norm(e))                                       # F_ek, 1 channel
-        w = self.dff_w(e)                                                # weights from the 4th level
-        edge = (torch.cat(levels, dim=1) * w).sum(dim=1, keepdim=True)
-        return edge
+        if self.edge_input == "pdc":
+            prior_in = torch.cat([image, self.pdc(image)], dim=1)
+        else:
+            prior_in = image
+
+        feats = [self.prior_proj(prior_in)]
+        for proj, t in zip(self.tap_projs, taps):
+            feats.append(F.interpolate(proj(t), size=size, mode="bilinear", align_corners=False))
+
+        cat_feats = torch.cat(feats, dim=1)
+
+        if self.use_dff:
+            edge_maps = torch.cat([head(f) for head, f in zip(self.branch_logits, feats)], dim=1)
+            weights = self.dff_weights(cat_feats)
+            return (edge_maps * weights).sum(dim=1, keepdim=True)
+        return self.simple_fuse(cat_feats)
 
 
 class EdgeFusion(nn.Module):
-    """concat(segmentation features at full res, edge map) -> 1x1 -> Basic block."""
-
-    def __init__(self, c_seg, c=8):
+    """Residual spatial gating guided by the predicted boundary logit."""
+    def __init__(self, c_seg, c=16):
         super().__init__()
-        self.entry = nn.Sequential(nn.Conv2d(c_seg + 1, c, 1, bias=False), nn.BatchNorm2d(c), nn.ReLU(inplace=True))
-        self.block = BasicBlock(c)
+        self.alpha = nn.Parameter(torch.tensor(0.5))
+        self.proj = ConvBNReLU(c_seg, c, k=1, p=0)
+        self.refine = DWSepConvBlock(c)
 
-    def forward(self, seg_feat, edge):
-        return self.block(self.entry(torch.cat([seg_feat, edge], dim=1)))
+    def forward(self, seg_feat, edge_logit):
+        gate = torch.sigmoid(edge_logit)
+        guided = seg_feat + self.alpha * (seg_feat * gate)
+        return self.refine(self.proj(guided))
