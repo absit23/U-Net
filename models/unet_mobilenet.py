@@ -126,7 +126,7 @@ class UpBlock(nn.Module):
 class UNetMobileNetV3(nn.Module):
     def __init__(self, n_channels=3, n_classes=7, pretrained=True, head="flat",
                  class_names=None, psf_stages=(), use_ksfa=False, ksfa_residual=False, ema_stages=(),
-                 use_edge=False, edge_c=8, edge_input="pdc", use_dff=True, use_pappm=False, pappm_planes=96):
+                 use_edge=False, edge_c=16, edge_input="pdc", use_dff=True, use_pappm=False, pappm_planes=96):
         super().__init__()
         self.n_channels = n_channels
         self.n_classes = n_classes
