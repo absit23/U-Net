@@ -4,7 +4,7 @@ Components:
 - Edge prior: learnable central-difference PDC (PiDiNet, Su et al., ICCV 2021 / TPAMI 2023)
 - Aggregation: parallel 1x1 projection, bilinear alignment, and lightweight DWSepConv refinement
 - Fusion: Dynamic Feature Fusion (DFF, Hu et al., IJCAI 2019) or simple concat (for ablation)
-- Guidance: residual spatial gating (seg + alpha * seg * sigmoid(edge))
+- Guidance: residual spatial gating (seg + alpha * seg * sigmoid(edge)) with 1x1 projection to keep boundaries sharp
 """
 import torch
 import torch.nn as nn
@@ -111,14 +111,13 @@ class EdgeBranch(nn.Module):
 
 
 class EdgeFusion(nn.Module):
-    """Residual spatial gating guided by the predicted boundary logit."""
+    """Residual spatial gating guided by the predicted boundary logit (1x1 to keep boundaries sharp)."""
     def __init__(self, c_seg, c=16):
         super().__init__()
         self.alpha = nn.Parameter(torch.tensor(0.1))
         self.proj = ConvBNReLU(c_seg, c, k=1, p=0)
-        self.refine = DWSepConvBlock(c)
 
     def forward(self, seg_feat, edge_logit):
         gate = torch.sigmoid(edge_logit)
         guided = seg_feat + self.alpha * (seg_feat * gate)
-        return self.refine(self.proj(guided))
+        return self.proj(guided)
