@@ -43,9 +43,11 @@ MNV3_VARIANTS = {
     "unet_mobilenet_ksfa": dict(use_ksfa=True),                    # KSFA as published (tested, no effect)
     "unet_mobilenet_ksfa_res": dict(use_ksfa=True, ksfa_residual=True),  # X + alpha*(X*G) (tested, no effect)
     "unet_mobilenet_ema": dict(ema_stages=(3, 4)),                 # EMA on H/4 and H/2 skips (tested, no effect)
-    "unet_mobilenet_bacs": dict(use_edge=True),                    # boundary stream (BACS-style), full-res output
-    "unet_mobilenet_bacs_pdc": dict(use_edge=True, edge_input="pdc"),  # same, Sobel -> learnable PDC (cd), PiDiNet
-    "unet_mobilenet_bacs_pdc_pappm": dict(use_edge=True, edge_input="pdc", use_pappm=True),  # + PAPPM at H/32 (PIDNet)
+    # CDBA-Net ablation variants (parallel boundary stream + PDC + DFF + Residual Spatial Gate)
+    "cdba_edge": dict(use_edge=True, edge_input="none", use_dff=False),   # + parallel edge branch only (concat)
+    "cdba_pdc": dict(use_edge=True, edge_input="pdc", use_dff=False),     # + PDC (concat)
+    "cdba_net": dict(use_edge=True, edge_input="pdc", use_dff=True),      # Full CDBA-Net: PDC + DFF + Gate
+    "cdba_net_pappm": dict(use_edge=True, edge_input="pdc", use_dff=True, use_pappm=True),  # + PAPPM at H/32
 }
 
 AVAILABLE_MODELS = ["unet", "unet_mobilenet", "deeplabv3plus", "unet_resnet34", "segformer",
