@@ -1,5 +1,6 @@
 """U-Net with an ImageNet-pretrained MobileNetV3-Large encoder (~3.4M params).
-Optional PSF (skip fusion) and KSFA (bottleneck, from DAMF-Net). Default: both off (= baseline)."""
+Optional PSF (skip fusion), KSFA (bottleneck, from DAMF-Net), and parallel boundary stream
+(PDC + DFF + Residual Spatial Gate). Default: all off (= baseline)."""
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -125,7 +126,7 @@ class UpBlock(nn.Module):
 class UNetMobileNetV3(nn.Module):
     def __init__(self, n_channels=3, n_classes=7, pretrained=True, head="flat",
                  class_names=None, psf_stages=(), use_ksfa=False, ksfa_residual=False, ema_stages=(),
-                 use_edge=False, edge_c=8, edge_input="sobel", use_pappm=False, pappm_planes=96):
+                 use_edge=False, edge_c=8, edge_input="pdc", use_dff=True, use_pappm=False, pappm_planes=96):
         super().__init__()
         self.n_channels = n_channels
         self.n_classes = n_classes
@@ -159,8 +160,8 @@ class UNetMobileNetV3(nn.Module):
         names = class_names or [str(i) for i in range(n_classes)]
         self.use_edge = use_edge
         if use_edge:
-            # Boundary stream (BACS-style): taps = decoder outputs up1..up4 (128, 64, 32, 16 ch).
-            self.edge = EdgeBranch([128, 64, 32, 16], c=edge_c, edge_input=edge_input)
+            # Parallel multi-scale boundary stream (PDC + DFF): taps = decoder outputs up1..up4.
+            self.edge = EdgeBranch([128, 64, 32, 16], c=edge_c, edge_input=edge_input, use_dff=use_dff)
             self.edge_fusion = EdgeFusion(16, c=edge_c)
             self.outc = build_head(head, edge_c, names)
         else:
