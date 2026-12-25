@@ -2,7 +2,7 @@
 
 Components:
 - Edge prior: learnable central-difference PDC (PiDiNet, Su et al., ICCV 2021 / TPAMI 2023)
-- Aggregation: parallel 1x1 projection & bilinear alignment of decoder features (d1..d4)
+- Aggregation: parallel 1x1 projection, bilinear alignment, and lightweight DWSepConv refinement
 - Fusion: Dynamic Feature Fusion (DFF, Hu et al., IJCAI 2019) or simple concat (for ablation)
 - Guidance: residual spatial gating (seg + alpha * seg * sigmoid(edge))
 """
@@ -56,11 +56,18 @@ class EdgeBranch(nn.Module):
         else:
             raise ValueError(f"edge_input must be 'pdc' or 'none', got {edge_input!r}")
 
-        # Parallel projection for each decoder stage (d1..d4)
+        # Parallel projection + lightweight spatial refinement for each decoder stage (d1..d4)
         self.tap_projs = nn.ModuleList(
-            ConvBNReLU(tc, c, k=1, p=0) for tc in tap_channels
+            nn.Sequential(
+                ConvBNReLU(tc, c, k=1, p=0),
+                DWSepConvBlock(c),
+            )
+            for tc in tap_channels
         )
-        self.prior_proj = ConvBNReLU(c_prior, c, k=1, p=0)
+        self.prior_proj = nn.Sequential(
+            ConvBNReLU(c_prior, c, k=1, p=0),
+            DWSepConvBlock(c),
+        )
 
         n_branches = len(tap_channels) + 1  # prior + 4 decoder taps
 
@@ -71,6 +78,7 @@ class EdgeBranch(nn.Module):
             )
             self.dff_weights = nn.Sequential(
                 ConvBNReLU(c * n_branches, c, k=1, p=0),
+                DWSepConvBlock(c),
                 nn.Conv2d(c, n_branches, kernel_size=1),
                 nn.Softmax(dim=1),
             )
@@ -106,7 +114,7 @@ class EdgeFusion(nn.Module):
     """Residual spatial gating guided by the predicted boundary logit."""
     def __init__(self, c_seg, c=16):
         super().__init__()
-        self.alpha = nn.Parameter(torch.tensor(0.5))
+        self.alpha = nn.Parameter(torch.tensor(0.1))
         self.proj = ConvBNReLU(c_seg, c, k=1, p=0)
         self.refine = DWSepConvBlock(c)
 
