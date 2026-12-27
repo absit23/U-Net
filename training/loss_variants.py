@@ -10,6 +10,7 @@ Implemented, with the paper each follows:
   ce_dice       weighted CE + soft Dice                     (current baseline)
   focal_dice    focal + Dice                                 common in this field
   tversky       weighted CE + Tversky (alpha<beta)           rare-class recall
+  tversky_crack weighted CE + per-class Tversky              strict FP on Crack, balanced others
   focal_tversky focal + focal-Tversky                        rare + hard pixels
   celik         0.4 focal + 0.4 Dice + 0.2 skeleton-recall   Celik et al. 2025
   ce_dice_skel  weighted CE + Dice + skeleton-recall         ablation of the above
@@ -29,7 +30,7 @@ import torch.nn.functional as F
 from .losses import WeightedCombinedLoss
 
 LOSS_CHOICES = ["ce_dice", "ce_dice_s1", "ce_dice_present", "focal_dice", "tversky",
-                "focal_tversky", "celik", "ce_dice_skel"]
+                "tversky_crack", "focal_tversky", "celik", "ce_dice_skel"]
 
 
 def _one_hot(targets, num_classes, dtype):
@@ -98,6 +99,42 @@ class TverskyLoss(nn.Module):
         if self.gamma != 1.0:
             loss = loss ** self.gamma
         return loss.mean()
+
+
+class PerClassTverskyLoss(nn.Module):
+    """Per-class Tversky: penalise FP strictly on Crack (class 1), keep others balanced (0.5/0.5)."""
+
+    def __init__(self, num_classes, crack_alpha=0.6, crack_beta=0.4,
+                 other_alpha=0.5, other_beta=0.5, crack_class_idx=1, ignore_background=True):
+        super().__init__()
+        self.num_classes = num_classes
+        self.ignore_background = ignore_background
+        start = 1 if ignore_background else 0
+        n_active = num_classes - start
+
+        alphas = torch.full((n_active,), other_alpha)
+        betas = torch.full((n_active,), other_beta)
+        crack_pos = crack_class_idx - start
+        if 0 <= crack_pos < n_active:
+            alphas[crack_pos] = crack_alpha
+            betas[crack_pos] = crack_beta
+
+        self.register_buffer("alphas", alphas)
+        self.register_buffer("betas", betas)
+
+    def forward(self, logits, targets):
+        probs = F.softmax(logits, dim=1)
+        one_hot = _one_hot(targets, self.num_classes, probs.dtype)
+        start = 1 if self.ignore_background else 0
+        probs, one_hot = probs[:, start:], one_hot[:, start:]
+        dims = (0, 2, 3)
+        tp = (probs * one_hot).sum(dims)
+        fp = (probs * (1.0 - one_hot)).sum(dims)
+        fn = ((1.0 - probs) * one_hot).sum(dims)
+        a = self.alphas.to(probs.device, probs.dtype)
+        b = self.betas.to(probs.device, probs.dtype)
+        index = (tp + 1e-7) / (tp + a * fp + b * fn + 1e-7)
+        return (1.0 - index).mean()
 
 
 class SkeletonRecallLoss(nn.Module):
@@ -228,6 +265,13 @@ def build_loss(name, num_classes, class_weights=None, weight_ce=1.0, weight_dice
         return CompositeLoss(num_classes, [
             ("ce", weight_ce, CETerm(class_weights)),
             ("tversky", 1.0, TverskyLoss(num_classes, tversky_alpha, tversky_beta)),
+        ])
+    if name == "tversky_crack":
+        return CompositeLoss(num_classes, [
+            ("ce", weight_ce, CETerm(class_weights)),
+            ("tversky_crack", 1.0,
+             PerClassTverskyLoss(num_classes, crack_alpha=tversky_alpha,
+                                 crack_beta=tversky_beta, other_alpha=0.5, other_beta=0.5)),
         ])
     if name == "focal_tversky":
         return CompositeLoss(num_classes, [
