@@ -1,10 +1,10 @@
-"""Independent Parallel Boundary Stream with PDC, DFF, and Residual Spatial Gating.
+"""Cascaded Boundary Stream with gated PDC, sequential refinement, and DFF.
 
-Components:
-- Edge prior: learnable central-difference PDC (PiDiNet, Su et al., ICCV 2021 / TPAMI 2023)
-- Aggregation: parallel 1x1 projection, bilinear alignment, and lightweight DWSepConv refinement
+Design choices:
+- Edge prior: learnable central-difference PDC (PiDiNet, Su et al., ICCV 2021) + lightweight channel gate
+- Aggregation: sequential (cascaded) multi-scale refinement using DWSepConvBlocks
 - Fusion: Dynamic Feature Fusion (DFF, Hu et al., IJCAI 2019) or simple concat (for ablation)
-- Guidance: residual spatial gating (seg + alpha * seg * sigmoid(edge)) with 1x1 projection to keep boundaries sharp
+- Guidance: residual spatial gating (seg + alpha * seg * sigmoid(edge)) with 1x1 projection
 """
 import torch
 import torch.nn as nn
@@ -41,8 +41,25 @@ class DWSepConvBlock(nn.Module):
         return self.act(x + self.pw(self.dw(x)))
 
 
+class ChannelGate(nn.Module):
+    """Lightweight SE-style gate to suppress noisy/shadow edge channels."""
+    def __init__(self, c, r=2):
+        super().__init__()
+        mid = max(c // r, 2)
+        self.gate = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),
+            nn.Conv2d(c, mid, 1, bias=False),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(mid, c, 1, bias=False),
+            nn.Sigmoid(),
+        )
+
+    def forward(self, x):
+        return x * self.gate(x)
+
+
 class EdgeBranch(nn.Module):
-    """Parallel multi-scale boundary branch with optional PDC and DFF."""
+    """Cascaded multi-scale boundary branch with gated PDC and DFF."""
     def __init__(self, tap_channels, c=16, edge_input="pdc", pdc_channels=8, use_dff=True):
         super().__init__()
         self.edge_input = edge_input
@@ -50,29 +67,36 @@ class EdgeBranch(nn.Module):
 
         if edge_input == "pdc":
             self.pdc = PDCConv2d(cd_conv, 3, pdc_channels, kernel_size=3, padding=1)
+            self.pdc_gate = ChannelGate(pdc_channels)
             c_prior = 3 + pdc_channels
         elif edge_input == "none":
             c_prior = 3
         else:
             raise ValueError(f"edge_input must be 'pdc' or 'none', got {edge_input!r}")
 
-        # Parallel projection + lightweight spatial refinement for each decoder stage (d1..d4)
-        self.tap_projs = nn.ModuleList(
-            nn.Sequential(
-                ConvBNReLU(tc, c, k=1, p=0),
-                DWSepConvBlock(c),
-            )
-            for tc in tap_channels
-        )
+        # Initial prior projection
         self.prior_proj = nn.Sequential(
             ConvBNReLU(c_prior, c, k=1, p=0),
             DWSepConvBlock(c),
         )
 
-        n_branches = len(tap_channels) + 1  # prior + 4 decoder taps
+        # Sequential (cascaded) fusion: each stage refines the previous state + new decoder tap
+        self.tap_projs = nn.ModuleList(
+            ConvBNReLU(tc, c, k=1, p=0) for tc in tap_channels
+        )
+        self.cascade_blocks = nn.ModuleList(
+            nn.Sequential(
+                ConvBNReLU(c * 2, c, k=1, p=0),
+                DWSepConvBlock(c),
+            )
+            for _ in tap_channels
+        )
+
+        # Feature normalization before DFF fusion
+        n_branches = len(tap_channels) + 1
+        self.norms = nn.ModuleList(nn.BatchNorm2d(c) for _ in range(n_branches))
 
         if self.use_dff:
-            # Dynamic Feature Fusion (Hu et al., 2019): adaptive pixel-wise weights per branch
             self.branch_logits = nn.ModuleList(
                 nn.Conv2d(c, 1, kernel_size=1) for _ in range(n_branches)
             )
@@ -83,7 +107,6 @@ class EdgeBranch(nn.Module):
                 nn.Softmax(dim=1),
             )
         else:
-            # Simple concat baseline for ablation
             self.simple_fuse = nn.Sequential(
                 ConvBNReLU(c * n_branches, c, k=1, p=0),
                 DWSepConvBlock(c),
@@ -93,13 +116,20 @@ class EdgeBranch(nn.Module):
     def forward(self, image, taps):
         size = image.shape[-2:]
         if self.edge_input == "pdc":
-            prior_in = torch.cat([image, self.pdc(image)], dim=1)
+            pdc_feat = self.pdc_gate(self.pdc(image))
+            prior_in = torch.cat([image, pdc_feat], dim=1)
         else:
             prior_in = image
 
-        feats = [self.prior_proj(prior_in)]
-        for proj, t in zip(self.tap_projs, taps):
-            feats.append(F.interpolate(proj(t), size=size, mode="bilinear", align_corners=False))
+        # Step 0: prior feature
+        state = self.prior_proj(prior_in)
+        feats = [self.norms[0](state)]
+
+        # Steps 1..N: cascaded refinement across decoder taps
+        for i, (proj, block, t) in enumerate(zip(self.tap_projs, self.cascade_blocks, taps)):
+            t_up = F.interpolate(proj(t), size=size, mode="bilinear", align_corners=False)
+            state = block(torch.cat([state, t_up], dim=1))
+            feats.append(self.norms[i + 1](state))
 
         cat_feats = torch.cat(feats, dim=1)
 
