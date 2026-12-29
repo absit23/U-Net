@@ -86,6 +86,9 @@ def parse_args():
                    help="Batch size for validation; default scales --batch_size down by the area ratio")
     p.add_argument("--edge_loss_weight", type=float, default=1.0,
                    help="weight of the edge BCE for models with an edge branch (unet_mobilenet_bacs)")
+    p.add_argument("--edge_reweight", action=argparse.BooleanOptionalAction, default=True,
+                   help="Class-aware edges: CASENet/DFF class-balanced BCE (default on); "
+                        "--no-edge_reweight = plain multi-label BCE")
     p.add_argument("--edge_pos_weight", type=float, default=1.0,
                    help="BCE positive-class weight for edge pixels (1 = plain BCE as in BACS)")
     p.add_argument("--fail_check_epoch", type=int, default=0,
@@ -237,10 +240,13 @@ def main(args):
         print(f"Loss: {describe}")
     if getattr(model, "use_edge", False):
         from training.edge_loss import EdgeAwareLoss
-        criterion = EdgeAwareLoss(criterion, args.edge_loss_weight, args.edge_pos_weight).to(device)
+        criterion = EdgeAwareLoss(criterion, args.edge_loss_weight, args.edge_pos_weight,
+                                  reweight=args.edge_reweight).to(device)
         if getattr(model, "n_edge_classes", 1) > 1:
-            print(f"  + class-aware edge loss: reweighted multi-label BCE on fused + side, "
-                  f"{model.n_edge_classes} classes (weight {args.edge_loss_weight}; --edge_pos_weight unused)")
+            kind = ("reweighted multi-label BCE" if args.edge_reweight
+                    else f"plain multi-label BCE (pos_weight {args.edge_pos_weight})")
+            print(f"  + class-aware edge loss: {kind} on fused + side, "
+                  f"{model.n_edge_classes} classes (weight {args.edge_loss_weight})")
         else:
             print(f"  + edge BCE (weight {args.edge_loss_weight}, pos_weight {args.edge_pos_weight})")
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)

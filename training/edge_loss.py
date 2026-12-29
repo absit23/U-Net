@@ -44,10 +44,11 @@ def reweighted_bce(logits, target):
 
 
 class EdgeAwareLoss(nn.Module):
-    def __init__(self, base, weight=1.0, pos_weight=1.0):
+    def __init__(self, base, weight=1.0, pos_weight=1.0, reweight=True):
         super().__init__()
         self.base = base
         self.weight = weight
+        self.reweight = reweight          # class-aware edges only: CASENet/DFF reweighting on/off
         self.register_buffer("pos_weight", torch.tensor([float(pos_weight)]))
 
     def forward(self, outputs, masks):
@@ -58,6 +59,11 @@ class EdgeAwareLoss(nn.Module):
         if isinstance(edge, (tuple, list)):               # class-aware: (fused, side), deep supervision
             fused, side = edge
             t = class_edge_target(masks, fused.shape[1])
-            return seg + self.weight * (reweighted_bce(fused, t) + reweighted_bce(side, t))
+            if self.reweight:
+                edge_l = reweighted_bce(fused, t) + reweighted_bce(side, t)
+            else:                          # plain multi-label BCE, as in the class-agnostic model
+                edge_l = (F.binary_cross_entropy_with_logits(fused, t, pos_weight=self.pos_weight)
+                          + F.binary_cross_entropy_with_logits(side, t, pos_weight=self.pos_weight))
+            return seg + self.weight * edge_l
         bce = F.binary_cross_entropy_with_logits(edge, edge_target(masks), pos_weight=self.pos_weight)
         return seg + self.weight * bce
