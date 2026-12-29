@@ -125,7 +125,8 @@ class UpBlock(nn.Module):
 class UNetMobileNetV3(nn.Module):
     def __init__(self, n_channels=3, n_classes=7, pretrained=True, head="flat",
                  class_names=None, psf_stages=(), use_ksfa=False, ksfa_residual=False, ema_stages=(),
-                 use_edge=False, edge_c=8, edge_input="sobel", use_pappm=False, pappm_planes=96):
+                 use_edge=False, edge_c=8, edge_input="sobel", use_pappm=False, pappm_planes=96,
+                 n_edge_classes=1):
         super().__init__()
         self.n_channels = n_channels
         self.n_classes = n_classes
@@ -160,8 +161,11 @@ class UNetMobileNetV3(nn.Module):
         self.use_edge = use_edge
         if use_edge:
             # Boundary stream (BACS-style): taps = decoder outputs up1..up4 (128, 64, 32, 16 ch).
-            self.edge = EdgeBranch([128, 64, 32, 16], c=edge_c, edge_input=edge_input)
-            self.edge_fusion = EdgeFusion(16, c=edge_c)
+            # n_edge_classes = 1: one class-agnostic edge map; > 1: class-aware edges (one per class).
+            self.n_edge_classes = n_edge_classes
+            self.edge = EdgeBranch([128, 64, 32, 16], c=edge_c, edge_input=edge_input,
+                                   n_edge_classes=n_edge_classes, c_seg=16)
+            self.edge_fusion = EdgeFusion(16, c=edge_c, n_edge=n_edge_classes)
             self.outc = build_head(head, edge_c, names)
         else:
             self.outc = build_head(head, 16, names)
@@ -189,6 +193,11 @@ class UNetMobileNetV3(nn.Module):
         seg = F.interpolate(d4, scale_factor=2, mode="bilinear", align_corners=True)
         if not self.use_edge:
             return self.outc(seg)
+        if self.n_edge_classes > 1:
+            fused, side = self.edge(x, [d1, d2, d3, d4], seg)
+            out = self.outc(self.edge_fusion(seg, fused))
+            # Training returns both class-aware edge outputs (fused + side, deep supervision as in DFF).
+            return (out, (fused, side)) if self.training else out
         edge = self.edge(x, [d1, d2, d3, d4])
         out = self.outc(self.edge_fusion(seg, edge))
         # Training returns the edge logit too, for the edge loss; evaluation returns the mask only.

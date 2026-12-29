@@ -62,7 +62,8 @@ class Sobel(nn.Module):
 class EdgeBranch(nn.Module):
     """Edge chain + Norm blocks + DFF. Returns (edge_logit [B,1,H,W], last edge features)."""
 
-    def __init__(self, tap_channels, c=8, edge_input="sobel", pdc_channels=8):
+    def __init__(self, tap_channels, c=8, edge_input="sobel", pdc_channels=8,
+                 n_edge_classes=1, c_seg=16):
         super().__init__()
         # edge_input = "sobel": RGB + fixed Sobel magnitude (BACS, 4 ch).
         # edge_input = "pdc":   RGB + learnable central pixel difference conv (PiDiNet's first
@@ -82,10 +83,25 @@ class EdgeBranch(nn.Module):
         self.blocks = nn.ModuleList(BasicBlock(c) for _ in tap_channels)
         self.norm = nn.ModuleList(conv1x1_bn(c, 1) for _ in tap_channels)
         n = len(tap_channels)
-        self.dff_w = nn.Sequential(nn.Conv2d(c, c, 1, bias=False), nn.BatchNorm2d(c), nn.ReLU(inplace=True),
-                                   nn.Conv2d(c, n, 1, bias=False), nn.BatchNorm2d(n))
+        self.n_edge_classes = n_edge_classes
+        if n_edge_classes == 1:
+            # Class-agnostic: one edge map, weights from the 4th edge level.
+            self.dff_w = nn.Sequential(nn.Conv2d(c, c, 1, bias=False), nn.BatchNorm2d(c), nn.ReLU(inplace=True),
+                                       nn.Conv2d(c, n, 1, bias=False), nn.BatchNorm2d(n))
+        else:
+            # Class-aware DFF (Hu et al., IJCAI 2019): the n low-level edge levels (1 ch each) are
+            # shared by all K classes; a class-specific side output (K ch, their Side5) comes from
+            # the full-resolution segmentation features; a location-adaptive weight learner
+            # (two 1x1-BN-ReLU blocks, then 1x1-BN; no softmax, as in the paper) gives (n+1)
+            # weights per class per pixel; fused_k = sum_j w_kj * A_kj.
+            K = n_edge_classes
+            self.class_side = conv1x1_bn(c_seg, K)
+            self.dff_w_cls = nn.Sequential(
+                nn.Conv2d(c_seg, c, 1, bias=False), nn.BatchNorm2d(c), nn.ReLU(inplace=True),
+                nn.Conv2d(c, c, 1, bias=False), nn.BatchNorm2d(c), nn.ReLU(inplace=True),
+                nn.Conv2d(c, (n + 1) * K, 1, bias=False), nn.BatchNorm2d((n + 1) * K))
 
-    def forward(self, image, taps):
+    def forward(self, image, taps, seg_feat=None):
         size = image.shape[-2:]
         edges = self.sobel(image) if self.edge_input == "sobel" else self.pdc(image)
         e = torch.cat([image, edges], dim=1)                            # 4 (Sobel) or 3+C (PDC) channels
@@ -94,17 +110,26 @@ class EdgeBranch(nn.Module):
             t = F.interpolate(proj(t), size=size, mode="bilinear", align_corners=False)
             e = block(entry(torch.cat([e, t], dim=1)))
             levels.append(norm(e))                                       # F_ek, 1 channel
-        w = self.dff_w(e)                                                # weights from the 4th level
-        edge = (torch.cat(levels, dim=1) * w).sum(dim=1, keepdim=True)
-        return edge
+        if self.n_edge_classes == 1:
+            w = self.dff_w(e)                                            # weights from the 4th level
+            edge = (torch.cat(levels, dim=1) * w).sum(dim=1, keepdim=True)
+            return edge
+        # Class-aware: A_cat = [side_k, level_1..level_n] for every class k ("shared concatenation").
+        B, K, n = image.shape[0], self.n_edge_classes, len(levels)
+        side = self.class_side(seg_feat)                                 # [B, K, H, W]
+        low = torch.cat(levels, dim=1).unsqueeze(1).expand(B, K, n, *size)
+        a_cat = torch.cat([side.unsqueeze(2), low], dim=2)               # [B, K, n+1, H, W]
+        w = self.dff_w_cls(seg_feat).view(B, K, n + 1, *size)
+        fused = (a_cat * w).sum(dim=2)                                   # [B, K, H, W]
+        return fused, side
 
 
 class EdgeFusion(nn.Module):
     """concat(segmentation features at full res, edge map) -> 1x1 -> Basic block."""
 
-    def __init__(self, c_seg, c=8):
+    def __init__(self, c_seg, c=8, n_edge=1):
         super().__init__()
-        self.entry = nn.Sequential(nn.Conv2d(c_seg + 1, c, 1, bias=False), nn.BatchNorm2d(c), nn.ReLU(inplace=True))
+        self.entry = nn.Sequential(nn.Conv2d(c_seg + n_edge, c, 1, bias=False), nn.BatchNorm2d(c), nn.ReLU(inplace=True))
         self.block = BasicBlock(c)
 
     def forward(self, seg_feat, edge):

@@ -238,7 +238,11 @@ def main(args):
     if getattr(model, "use_edge", False):
         from training.edge_loss import EdgeAwareLoss
         criterion = EdgeAwareLoss(criterion, args.edge_loss_weight, args.edge_pos_weight).to(device)
-        print(f"  + edge BCE (weight {args.edge_loss_weight}, pos_weight {args.edge_pos_weight})")
+        if getattr(model, "n_edge_classes", 1) > 1:
+            print(f"  + class-aware edge loss: reweighted multi-label BCE on fused + side, "
+                  f"{model.n_edge_classes} classes (weight {args.edge_loss_weight}; --edge_pos_weight unused)")
+        else:
+            print(f"  + edge BCE (weight {args.edge_loss_weight}, pos_weight {args.edge_pos_weight})")
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
     metrics = SegmentationMetrics(num_classes)
