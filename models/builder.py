@@ -47,6 +47,10 @@ MNV3_VARIANTS = {
     "unet_mobilenet_bacs_pdc": dict(use_edge=True, edge_input="pdc"),  # same, Sobel -> learnable PDC (cd), PiDiNet
     "unet_mobilenet_bacs_pdc_pappm": dict(use_edge=True, edge_input="pdc", use_pappm=True),  # + PAPPM at H/32 (PIDNet)
     "unet_mobilenet_pdc_ca": dict(use_edge=True, edge_input="pdc", n_edge_classes=6),  # class-aware edges (6 non-bg classes), DFF as in Hu et al.
+    # CDBA-Net, final design: PDC prior stage + DWSep refinement (16 ch) + DFF over 5 levels.
+    "cdba_final": dict(use_edge=True, edge_design="cdba", edge_c=16, edge_input="pdc", use_dff=True),
+    "cdba_final_rgb": dict(use_edge=True, edge_design="cdba", edge_c=16, edge_input="rgb", use_dff=False),   # ablation: + edge stream only
+    "cdba_final_nodff": dict(use_edge=True, edge_design="cdba", edge_c=16, edge_input="pdc", use_dff=False), # ablation: + PDC, no DFF
 }
 
 AVAILABLE_MODELS = ["unet", "unet_mobilenet", "deeplabv3plus", "unet_resnet34", "segformer",

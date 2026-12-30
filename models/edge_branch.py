@@ -134,3 +134,81 @@ class EdgeFusion(nn.Module):
 
     def forward(self, seg_feat, edge):
         return self.block(self.entry(torch.cat([seg_feat, edge], dim=1)))
+
+
+# ---------------------------------------------------------------------------------------------
+# CDBA-Net edge stream (final design). Separate classes, so the models above stay unchanged.
+#   - PDC prior stage: RGB + learnable central pixel difference conv (PiDiNet, Su et al. 2021)
+#     forms its own level 0, so DFF sees the pixel-difference prior directly.
+#   - Refinement stages: depthwise-separable residual blocks (MobileNet, Howard et al. 2017),
+#     each refining the previous state with one decoder tap (up1..up4).
+#   - Fusion of the 5 levels: Dynamic Feature Fusion (DFF, Hu et al., IJCAI 2019), location-adaptive
+#     weights, no softmax; use_dff=False gives fixed equal weights (ablation).
+# ---------------------------------------------------------------------------------------------
+def conv1x1_bn_relu(cin, cout):
+    return nn.Sequential(nn.Conv2d(cin, cout, 1, bias=False), nn.BatchNorm2d(cout), nn.ReLU(inplace=True))
+
+
+class DWSepBlock(nn.Module):
+    """Depthwise 3x3 -> BN -> ReLU -> pointwise 1x1 -> BN, residual, ReLU."""
+
+    def __init__(self, c):
+        super().__init__()
+        self.body = nn.Sequential(
+            nn.Conv2d(c, c, 3, padding=1, groups=c, bias=False), nn.BatchNorm2d(c), nn.ReLU(inplace=True),
+            nn.Conv2d(c, c, 1, bias=False), nn.BatchNorm2d(c))
+        self.act = nn.ReLU(inplace=True)
+
+    def forward(self, x):
+        return self.act(x + self.body(x))
+
+
+class CDBAEdgeStream(nn.Module):
+    """PDC prior (level 0) + 4 DWSep refinement stages fed by decoder taps (levels 1-4),
+    a Norm block per level (1x1 + BN -> 1 ch), DFF over the 5 levels -> edge logit [B,1,H,W]."""
+
+    def __init__(self, tap_channels, c=16, edge_input="pdc", pdc_channels=8, use_dff=True):
+        super().__init__()
+        self.edge_input, self.use_dff = edge_input, use_dff
+        if edge_input == "pdc":
+            self.pdc = PDCConv2d(cd_conv, 3, pdc_channels, kernel_size=3, padding=1)
+            c_in = 3 + pdc_channels
+        elif edge_input == "rgb":                                   # ablation: no PDC prior
+            c_in = 3
+        else:
+            raise ValueError(f"edge_input must be 'pdc' or 'rgb', got {edge_input!r}")
+        self.prior = nn.Sequential(conv1x1_bn_relu(c_in, c), DWSepBlock(c))
+        self.tap_proj = nn.ModuleList(conv1x1_bn(t, c) for t in tap_channels)
+        self.entry = nn.ModuleList(conv1x1_bn_relu(2 * c, c) for _ in tap_channels)
+        self.blocks = nn.ModuleList(DWSepBlock(c) for _ in tap_channels)
+        n = len(tap_channels) + 1
+        self.norm = nn.ModuleList(conv1x1_bn(c, 1) for _ in range(n))
+        if use_dff:
+            self.dff_w = nn.Sequential(nn.Conv2d(c, c, 1, bias=False), nn.BatchNorm2d(c), nn.ReLU(inplace=True),
+                                       nn.Conv2d(c, n, 1, bias=False), nn.BatchNorm2d(n))
+
+    def forward(self, image, taps):
+        size = image.shape[-2:]
+        x = torch.cat([image, self.pdc(image)], dim=1) if self.edge_input == "pdc" else image
+        e = self.prior(x)
+        levels = [self.norm[0](e)]                                  # level 0: pixel-difference prior
+        for i, (proj, entry, block, t) in enumerate(zip(self.tap_proj, self.entry, self.blocks, taps)):
+            t = F.interpolate(proj(t), size=size, mode="bilinear", align_corners=False)
+            e = block(entry(torch.cat([e, t], dim=1)))
+            levels.append(self.norm[i + 1](e))
+        lv = torch.cat(levels, dim=1)                               # [B, 5, H, W]
+        if self.use_dff:
+            return (lv * self.dff_w(e)).sum(dim=1, keepdim=True)    # weights from the last stage
+        return lv.mean(dim=1, keepdim=True)                         # ablation: fixed equal weights
+
+
+class CDBAFusion(nn.Module):
+    """concat(segmentation features at full res, edge logit) -> 1x1-BN-ReLU -> DWSep block."""
+
+    def __init__(self, c_seg, c=16):
+        super().__init__()
+        self.entry = conv1x1_bn_relu(c_seg + 1, c)
+        self.block = DWSepBlock(c)
+
+    def forward(self, seg_feat, edge):
+        return self.block(self.entry(torch.cat([seg_feat, edge], dim=1)))

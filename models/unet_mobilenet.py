@@ -7,7 +7,7 @@ import torchvision.models as tvm
 
 from .heads import build_head
 from .unet_parts import DoubleConv
-from .edge_branch import EdgeBranch, EdgeFusion
+from .edge_branch import EdgeBranch, EdgeFusion, CDBAEdgeStream, CDBAFusion
 from .pappm import PAPPM
 
 
@@ -126,7 +126,7 @@ class UNetMobileNetV3(nn.Module):
     def __init__(self, n_channels=3, n_classes=7, pretrained=True, head="flat",
                  class_names=None, psf_stages=(), use_ksfa=False, ksfa_residual=False, ema_stages=(),
                  use_edge=False, edge_c=8, edge_input="sobel", use_pappm=False, pappm_planes=96,
-                 n_edge_classes=1):
+                 n_edge_classes=1, edge_design="v1", use_dff=True):
         super().__init__()
         self.n_channels = n_channels
         self.n_classes = n_classes
@@ -163,9 +163,13 @@ class UNetMobileNetV3(nn.Module):
             # Boundary stream (BACS-style): taps = decoder outputs up1..up4 (128, 64, 32, 16 ch).
             # n_edge_classes = 1: one class-agnostic edge map; > 1: class-aware edges (one per class).
             self.n_edge_classes = n_edge_classes
-            self.edge = EdgeBranch([128, 64, 32, 16], c=edge_c, edge_input=edge_input,
-                                   n_edge_classes=n_edge_classes, c_seg=16)
-            self.edge_fusion = EdgeFusion(16, c=edge_c, n_edge=n_edge_classes)
+            if edge_design == "cdba":        # final CDBA-Net edge stream (PDC prior + DWSep + DFF)
+                self.edge = CDBAEdgeStream([128, 64, 32, 16], c=edge_c, edge_input=edge_input, use_dff=use_dff)
+                self.edge_fusion = CDBAFusion(16, c=edge_c)
+            else:
+                self.edge = EdgeBranch([128, 64, 32, 16], c=edge_c, edge_input=edge_input,
+                                       n_edge_classes=n_edge_classes, c_seg=16)
+                self.edge_fusion = EdgeFusion(16, c=edge_c, n_edge=n_edge_classes)
             self.outc = build_head(head, edge_c, names)
         else:
             self.outc = build_head(head, 16, names)
