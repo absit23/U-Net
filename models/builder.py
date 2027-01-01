@@ -51,6 +51,7 @@ MNV3_VARIANTS = {
     "cdba_final": dict(use_edge=True, edge_design="cdba", edge_c=16, edge_input="pdc", use_dff=True),
     "cdba_final_rgb": dict(use_edge=True, edge_design="cdba", edge_c=16, edge_input="rgb", use_dff=False),   # ablation: + edge stream only
     "cdba_final_nodff": dict(use_edge=True, edge_design="cdba", edge_c=16, edge_input="pdc", use_dff=False), # ablation: + PDC, no DFF
+    "cdba_final_dff": dict(use_edge=True, edge_design="cdba", edge_c=16, edge_input="rgb", use_dff=True),    # ablation: + DFF, no PDC
 }
 
 AVAILABLE_MODELS = ["unet", "unet_mobilenet", "deeplabv3plus", "unet_resnet34", "segformer",
